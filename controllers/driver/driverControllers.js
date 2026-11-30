@@ -101,7 +101,7 @@ exports.getPendingOrders = async (req, res) => {
 exports.getOrderPreview = async (req, res) => {
   try {
     const order = await findOrderByIdOrCustomId(req.params.orderId)
-      .select("orderId subtotal total items shippingAddress seller")
+      .select("orderId subtotal total items shippingAddress seller paymentMethod")
       .populate({
         path: "seller",
         select: "shop",
@@ -124,6 +124,7 @@ exports.getOrderPreview = async (req, res) => {
         orderCustomId: order.orderId,
         itemCount: order.items?.length || 0,
         total: order.total,
+        paymentMethod: order.paymentMethod,
         driverEarning,
         distanceKm,
         pickupAddress: order.seller?.shop
