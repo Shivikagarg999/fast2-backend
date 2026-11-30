@@ -164,9 +164,9 @@ const buildProductCard = ({ name, price, oldPrice, imageDataUri }, cardWidth, ca
     }
   }, [
     h("div", {
-      style: { display: "flex", width: cardWidth, height: imageHeight, background: "#f3f4f6", borderRadius: "18px 18px 0 0", overflow: "hidden" }
+      style: { display: "flex", alignItems: "center", justifyContent: "center", width: cardWidth, height: imageHeight, background: "#f3f4f6", borderRadius: "18px 18px 0 0", overflow: "hidden" }
     }, imageDataUri
-      ? [h("img", { src: imageDataUri, width: cardWidth, height: imageHeight, style: { objectFit: "cover" } })]
+      ? [h("img", { src: imageDataUri, width: cardWidth, height: imageHeight, style: { objectFit: "contain" } })]
       : []),
     h("div", {
       style: {
