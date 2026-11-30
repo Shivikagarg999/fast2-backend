@@ -59,6 +59,12 @@ const userSchema = new mongoose.Schema(
     lastWinbackSentAt: {
       type: Date,
       default: null
+    },
+    // Per-rule timestamps to enforce cooldownDays for automated order nudges.
+    promoNudgeSentAt: {
+      free_delivery: { type: Date, default: null },
+      wallet_balance: { type: Date, default: null },
+      coupon_offer: { type: Date, default: null }
     }
   },
   { timestamps: true }
