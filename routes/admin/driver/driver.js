@@ -9,7 +9,7 @@ router.post('/create', adminDriverController.createDriver);
 router.put('/edit/:id', adminDriverController.updateDriver);
 router.patch('/:id/status', adminDriverController.updateDriverStatus);
 router.patch('/:id/verify', adminDriverController.verifyDriver);
-router.delete('delete/:id', adminDriverController.deleteDriver);
+router.delete('/:id', adminDriverController.deleteDriver);
 router.get('/:id/orders', adminDriverController.getDriverOrders);
 router.get('/:id/earnings', adminDriverController.getDriverEarnings);
 router.patch('/:id/location', adminDriverController.updateDriverLocation);

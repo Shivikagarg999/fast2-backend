@@ -224,6 +224,20 @@ exports.loginSeller = async (req, res) => {
       return res.status(404).json({ message: 'Seller not found' });
     }
 
+    const passwordMatches = await bcrypt.compare(password || '', seller.password);
+    if (!passwordMatches) {
+      return res.status(401).json({ message: 'Invalid email or password' });
+    }
+
+    if (seller.approvalStatus !== 'approved') {
+      return res.status(403).json({
+        message: seller.approvalStatus === 'rejected'
+          ? `Your account was rejected${seller.rejectionReason ? `: ${seller.rejectionReason}` : ''}`
+          : 'Your account is pending admin approval',
+        approvalStatus: seller.approvalStatus
+      });
+    }
+
     const token = jwt.sign(
       { id: seller._id, email: seller.email },
       process.env.JWT_SECRET,

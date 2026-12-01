@@ -324,7 +324,7 @@ exports.deleteDriver = async (req, res) => {
 
     const activeOrder = await Order.findOne({
       driver: req.params.id,
-      status: { $in: ['confirmed', 'shipped', 'out_for_delivery'] }
+      status: { $in: ['accepted', 'picked-up'] }
     });
 
     if (activeOrder) {
