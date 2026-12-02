@@ -20,10 +20,6 @@ const getLogoDataUri = () => {
   return logoDataUriCache;
 };
 
-// Fixed pixel layout budgets per platform — satori/resvg don't clip or
-// auto-scale overflowing content, so every section's height is pinned up
-// front and must sum to the canvas height exactly, rather than derived from
-// percentages of width (which silently overflowed a square 1080 canvas).
 const LAYOUTS = {
   instagram: {
     width: 1080,

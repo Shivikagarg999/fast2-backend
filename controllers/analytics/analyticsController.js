@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const AnalyticsEvent = require('../../models/analyticsEvent');
 const Product = require('../../models/product');
+const Category = require('../../models/category');
 const googleAnalytics = require('../../utils/googleAnalyticsClient');
 
 const ALLOWED_EVENTS = new Set([
@@ -260,6 +261,18 @@ exports.getSummary = async (req, res) => {
             return found?.name || ref;
         };
 
+        // Category names: same pattern as products - refs are either a Mongo id or a slug.
+        const categoryRefs = topCategoryRefs.map((row) => row.ref);
+        const categoryObjectIds = categoryRefs.filter((ref) => mongoose.Types.ObjectId.isValid(ref));
+        const categories = categoryRefs.length
+            ? await Category.find({ $or: [{ _id: { $in: categoryObjectIds } }, { slug: { $in: categoryRefs } }] })
+                .select('name slug').lean()
+            : [];
+        const categoryName = (ref) => {
+            const found = categories.find((c) => String(c._id) === ref || c.slug === ref);
+            return found?.name || ref;
+        };
+
         return res.status(200).json({
             success: true,
             range: { from, to, days },
@@ -285,7 +298,7 @@ exports.getSummary = async (req, res) => {
             daily,
             topPages,
             topProducts: topProductRefs.map((row) => ({ name: productName(row.ref), ref: row.ref, clicks: row.clicks, visitors: row.visitors })),
-            topCategories: topCategoryRefs,
+            topCategories: topCategoryRefs.map((row) => ({ name: categoryName(row.ref), ref: row.ref, clicks: row.clicks })),
             topSearches,
             devices,
             locations,
