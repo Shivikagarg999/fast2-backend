@@ -39,29 +39,59 @@ const getOrCreateWhatsappUser = async (waId) => {
   ).select("_id");
 };
 
-const ADDRESS_PROMPT =
-  "Please share your delivery address, one line each:\n\n" +
-  "Name\nAddress (house/flat no., street, locality)\nCity\nState\nPincode\n\n" +
-  "Example:\nRahul Sharma\n12 MG Road, Sector 4\nGwalior\nMadhya Pradesh\n474001";
+const PINCODE_PROMPT =
+  "Please share your 6-digit delivery pincode to check if these items are deliverable to your area (e.g. 474001):";
 
-// Expects the 5-line format from ADDRESS_PROMPT above. Accepts commas as line
-// breaks too, since customers don't always send literal newlines on mobile.
-const parseFullAddress = (text) => {
-  const parts = text
+const ADDRESS_PROMPT =
+  "Please share your name and delivery address, one line each:\n\n" +
+  "Name\nAddress (house/flat no., street, locality)\nCity\nState\n\n" +
+  "Example:\nRahul Sharma\n12 MG Road, Sector 4\nGwalior\nMadhya Pradesh";
+
+// Extracts a 6-digit Indian pincode from the customer's reply (accepts
+// "474001", "474 001", or "pincode 474001").
+const parsePincode = (text) => {
+  const raw = String(text || "");
+  const compact = raw.replace(/\s+/g, "");
+  if (/^\d{6}$/.test(compact)) return compact;
+  const match = raw.match(/\b(\d{6})\b/);
+  return match ? match[1] : null;
+};
+
+// Parses the customer's name + address after pincode verification. Supports
+// the 4-line format from ADDRESS_PROMPT, an optional trailing pincode, or a
+// shorter Name + Address reply when city/state were already resolved from
+// the pincode.
+const parseAddressDetails = (text, fallbackAddress = {}) => {
+  const parts = String(text || "")
     .split(/\n|,/)
     .map((part) => part.trim())
     .filter(Boolean);
 
-  if (parts.length < 5) return null;
+  if (parts.length < 2) return null;
 
-  const pinCode = parts[parts.length - 1];
-  if (!/^\d{6}$/.test(pinCode)) return null;
+  let pinCode = fallbackAddress.pinCode || null;
+  if (/^\d{6}$/.test(parts[parts.length - 1])) {
+    pinCode = parts.pop();
+  }
+  if (!pinCode || !/^\d{6}$/.test(pinCode) || parts.length < 2) return null;
 
-  const state = parts[parts.length - 2];
-  const city = parts[parts.length - 3];
   const name = parts[0];
-  const addressLine = parts.slice(1, parts.length - 3).join(", ");
-  if (!addressLine || !city || !state) return null;
+  let addressLine = "";
+  let city = fallbackAddress.city || "";
+  let state = fallbackAddress.state || "";
+
+  if (parts.length >= 4) {
+    state = parts[parts.length - 1];
+    city = parts[parts.length - 2];
+    addressLine = parts.slice(1, parts.length - 2).join(", ");
+  } else if (parts.length === 3 && !city) {
+    city = parts[2];
+    addressLine = parts[1];
+  } else {
+    addressLine = parts.slice(1).join(", ");
+  }
+
+  if (!name || !addressLine || !city || !state) return null;
 
   return { name, addressLine, city, state, pinCode };
 };
@@ -169,11 +199,15 @@ const checkServiceability = async (items, pinCode) => {
   const products = await Product.find({ _id: { $in: productIds } }).select("name serviceablePincodes").lean();
   const productMap = new Map(products.map((p) => [p._id.toString(), p]));
 
+  const normalizedPin = String(pinCode || "").trim();
   const nonServiceableNames = [];
   for (const item of items) {
     const product = productMap.get(item.product.toString());
     if (!product) continue;
-    if (product.serviceablePincodes?.length && !product.serviceablePincodes.includes(pinCode)) {
+    if (
+      product.serviceablePincodes?.length &&
+      !product.serviceablePincodes.some((p) => String(p).trim() === normalizedPin)
+    ) {
       nonServiceableNames.push(product.name);
     }
   }
@@ -285,9 +319,13 @@ exports.receiveWebhook = async (req, res) => {
 
       const awaiting = await WhatsappOrder.findOne({
         whatsappPhone: from,
-        status: { $in: ["awaiting_address", "awaiting_coupon"] }
+        status: { $in: ["awaiting_pincode", "awaiting_address", "awaiting_coupon"] }
       }).sort({ createdAt: -1 });
 
+      if (awaiting?.status === "awaiting_pincode") {
+        await handlePincodeReply(awaiting, text);
+        return;
+      }
       if (awaiting?.status === "awaiting_address") {
         await handleAddressReply(awaiting, text);
         return;
@@ -309,8 +347,8 @@ exports.receiveWebhook = async (req, res) => {
 };
 
 // Customer submitted their WhatsApp cart — build it against real DB prices
-// (never trust the price WhatsApp echoes back). If we already know a delivery
-// address for them, go straight to a payment link; otherwise ask for one first.
+// (never trust the price WhatsApp echoes back), then ask for their delivery
+// pincode first so we can check deliverability before collecting the address.
 const handleCartOrder = async (from, order) => {
   const items = order?.product_items || [];
   if (!items.length) {
@@ -354,22 +392,22 @@ const handleCartOrder = async (from, order) => {
   const user = await getOrCreateWhatsappUser(from);
   const subtotal = resolvedItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
-  // Delivery charge depends on the customer's location, which we only get
-  // once they've shared their pincode — final billing (delivery/handling/GST)
-  // is calculated in handleAddressReply once that's in.
+  // Ask for pincode first to verify product deliverability before collecting
+  // the full name and address — final billing (delivery/handling/GST) is
+  // calculated in handleAddressReply once the full address is in.
   await WhatsappOrder.create({
     whatsappPhone: from,
     items: resolvedItems,
     subtotal,
     user: user._id,
-    status: "awaiting_address"
+    status: "awaiting_pincode"
   });
 
   await whatsappService.sendText(
     from,
     `Your order:\n\n${summary}\n\n` +
       (totalMRP > subtotal ? `MRP Total: ₹${formatMoney(totalMRP)}\nProduct Discount: -₹${formatMoney(totalMRP - subtotal)}\n` : "") +
-      `Item Total: ₹${formatMoney(subtotal)}\n(delivery, handling and GST added after your address)\n\n${ADDRESS_PROMPT}`
+      `Item Total: ₹${formatMoney(subtotal)}\n(delivery, handling and GST calculated after your pincode)\n\n${PINCODE_PROMPT}`
   );
 };
 
@@ -459,41 +497,96 @@ const handleCouponReply = async (whatsappOrder, text) => {
   await promptPaymentMethod(whatsappOrder);
 };
 
-// Customer replied with their full address in one message — parses it,
-// checks delivery serviceability for the pincode, and either rejects the
-// order or moves on to the payment-method prompt.
-const handleAddressReply = async (whatsappOrder, text) => {
-  const shippingAddress = parseFullAddress(text);
-  if (!shippingAddress) {
+const markOrderUndeliverable = async (whatsappOrder, shippingAddress, pinCode, nonServiceableNames) => {
+  whatsappOrder.shippingAddress = shippingAddress;
+  whatsappOrder.status = "undeliverable";
+  await whatsappOrder.save();
+  await whatsappService.sendText(
+    whatsappOrder.whatsappPhone,
+    `Sorry, these product(s) are not deliverable to pincode ${pinCode}: ${nonServiceableNames.join(", ")}.\n\n` +
+      `This order has been cancelled — feel free to browse the catalog again for items we can deliver to you.`
+  );
+};
+
+// Customer replied with their 6-digit pincode — check if every product in the
+// cart can be delivered there. If yes, resolve coordinates (and city/state)
+// and ask for their name and address; otherwise tell them it's not deliverable.
+const handlePincodeReply = async (whatsappOrder, text) => {
+  const pinCode = parsePincode(text);
+  if (!pinCode) {
     await whatsappService.sendText(
       whatsappOrder.whatsappPhone,
-      `I couldn't read that address — please resend it in this exact format:\n\n${ADDRESS_PROMPT}`
+      `I couldn't find a valid 6-digit pincode.\n\n${PINCODE_PROMPT}`
     );
     return;
   }
-  shippingAddress.phone = normalizeWaPhone(whatsappOrder.whatsappPhone);
 
-  const { serviceable, nonServiceableNames } = await checkServiceability(whatsappOrder.items, shippingAddress.pinCode);
+  const { serviceable, nonServiceableNames } = await checkServiceability(whatsappOrder.items, pinCode);
   if (!serviceable) {
-    whatsappOrder.shippingAddress = shippingAddress;
-    whatsappOrder.status = "undeliverable";
-    await whatsappOrder.save();
+    await markOrderUndeliverable(whatsappOrder, { pinCode }, pinCode, nonServiceableNames);
+    return;
+  }
+
+  const coords = await resolvePincode(pinCode);
+  whatsappOrder.shippingAddress = {
+    pinCode,
+    ...(coords?.city && { city: coords.city }),
+    ...(coords?.state && { state: coords.state }),
+    ...(coords && { lat: coords.lat, lng: coords.lng })
+  };
+  whatsappOrder.status = "awaiting_address";
+  await whatsappOrder.save();
+
+  await whatsappService.sendText(
+    whatsappOrder.whatsappPhone,
+    `Great! Delivery is available at pincode ${pinCode} ✅\n\n${ADDRESS_PROMPT}`
+  );
+};
+
+// Customer replied with their name and delivery address after pincode check —
+// parses it, calculates pricing, and moves on to the payment-method prompt.
+const handleAddressReply = async (whatsappOrder, text) => {
+  const parsed = parseAddressDetails(text, whatsappOrder.shippingAddress);
+  if (!parsed) {
     await whatsappService.sendText(
       whatsappOrder.whatsappPhone,
-      `Sorry, we don't deliver to pincode ${shippingAddress.pinCode} yet for: ${nonServiceableNames.join(", ")}.\n\n` +
-        `This order has been cancelled — feel free to browse the catalog again for items we can deliver to you.`
+      `I couldn't read that address — please resend it in this format:\n\n${ADDRESS_PROMPT}`
     );
     return;
   }
 
-  // Resolve the pincode to coordinates (not the free-text address — place
-  // names repeat across states, a pincode doesn't) so delivery charge uses
-  // the real distance-based slabs instead of falling back to a flat rate.
-  const coords = await resolvePincode(shippingAddress.pinCode);
-  if (coords) {
-    shippingAddress.lat = coords.lat;
-    shippingAddress.lng = coords.lng;
+  const savedPin = whatsappOrder.shippingAddress?.pinCode;
+  const pinChanged = parsed.pinCode !== savedPin;
+  if (pinChanged) {
+    const { serviceable, nonServiceableNames } = await checkServiceability(whatsappOrder.items, parsed.pinCode);
+    if (!serviceable) {
+      await markOrderUndeliverable(
+        whatsappOrder,
+        { ...parsed, phone: normalizeWaPhone(whatsappOrder.whatsappPhone) },
+        parsed.pinCode,
+        nonServiceableNames
+      );
+      return;
+    }
   }
+
+  // Reuse coordinates already resolved at the pincode step unless the customer
+  // sent a different pincode or the earlier lookup missed.
+  let coords =
+    !pinChanged &&
+    whatsappOrder.shippingAddress?.lat != null &&
+    whatsappOrder.shippingAddress?.lng != null
+      ? { lat: whatsappOrder.shippingAddress.lat, lng: whatsappOrder.shippingAddress.lng }
+      : null;
+  if (!coords) {
+    coords = await resolvePincode(parsed.pinCode);
+  }
+
+  const shippingAddress = {
+    ...parsed,
+    phone: normalizeWaPhone(whatsappOrder.whatsappPhone),
+    ...(coords && { lat: coords.lat, lng: coords.lng })
+  };
 
   whatsappOrder.shippingAddress = shippingAddress;
 

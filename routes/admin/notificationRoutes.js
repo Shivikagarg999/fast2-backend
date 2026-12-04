@@ -16,6 +16,12 @@ const {
     updatePromoRule,
     runPromoRuleNow
 } = require('../../controllers/admin/notification/promoRuleController');
+const {
+    getNotificationTemplates,
+    updateNotificationTemplate,
+    resetNotificationTemplate,
+    runRetentionTemplateNow
+} = require('../../controllers/admin/notification/notificationTemplateController');
 
 router.post('/send', adminAuth, sendNotificationCampaign);
 router.get('/campaigns', adminAuth, getNotificationCampaigns);
@@ -29,5 +35,11 @@ router.delete('/scheduled/:id', adminAuth, deleteScheduledNotification);
 router.get('/promo-rules', adminAuth, getPromoRules);
 router.put('/promo-rules/:key', adminAuth, updatePromoRule);
 router.post('/promo-rules/:key/run', adminAuth, runPromoRuleNow);
+
+// Editable retention & system notification templates (Cart Abandonment, Win-Back, Order, Payment, Driver, Welcome)
+router.get('/templates', adminAuth, getNotificationTemplates);
+router.put('/templates/:key', adminAuth, updateNotificationTemplate);
+router.post('/templates/:key/reset', adminAuth, resetNotificationTemplate);
+router.post('/templates/:key/run', adminAuth, runRetentionTemplateNow);
 
 module.exports = router;

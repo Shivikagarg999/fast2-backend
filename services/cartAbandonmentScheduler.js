@@ -1,61 +1,97 @@
 const cron = require('node-cron');
 const Cart = require('../models/cart');
+const NotificationTemplate = require('../models/notificationTemplate');
 const { sendNotification } = require('./notificationService');
 const whatsappService = require('./whatsappService');
-
-const ABANDON_AFTER_MS = 60 * 60 * 1000; // remind once a cart has sat untouched for 1 hour
-const SWEEP_WINDOW_MS = 2 * 60 * 60 * 1000; // only look at carts that went stale in the last 2h
-const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000; // never remind the same cart more than once a day
+const {
+    getTemplateByKey,
+    ensureSeededOnce,
+    renderTemplateString
+} = require('./notificationTemplateService');
 
 // WhatsApp send is wrapped separately from push so a missing/unapproved
 // template never blocks the (free, no-approval-needed) push reminder.
-const sendReminder = async (user) => {
+const sendReminder = async (user, itemCount, template) => {
+    const vars = {
+        name: user.name || 'there',
+        itemCount
+    };
+    const title = renderTemplateString(template?.title || 'Your cart is waiting! 🛒', vars).slice(0, 120);
+    const body = renderTemplateString(
+        template?.body || 'Hi {{name}}, you left items in your cart. Complete your order before they run out!',
+        vars
+    ).slice(0, 500);
+
     if (user.fcmToken) {
         try {
-            await sendNotification(
-                user._id,
-                'Your cart is waiting! 🛒',
-                `Hi ${user.name || 'there'}, you left items in your cart. Complete your order before they run out!`,
-                'promo'
-            );
+            await sendNotification(user._id, title, body, 'promo');
         } catch (error) {
             console.error(`Cart abandonment push failed for ${user._id}:`, error.message);
         }
     }
 
-    if (user.phone) {
+    if (user.phone && template?.whatsappEnabled !== false && template?.whatsappTemplateName) {
         try {
-            await whatsappService.sendTemplate(user.phone, 'cart_abandonment_reminder_v2', 'en_US', [user.name || 'there']);
+            await whatsappService.sendTemplate(
+                user.phone,
+                template.whatsappTemplateName,
+                template.whatsappLanguage || 'en_US',
+                [user.name || 'there']
+            );
         } catch (error) {
             console.error(`Cart abandonment WhatsApp failed for ${user._id}:`, error.message);
         }
     }
 };
 
-const sweep = async () => {
-    const now = Date.now();
-    const staleBefore = new Date(now - ABANDON_AFTER_MS);
-    const windowStart = new Date(now - SWEEP_WINDOW_MS);
-    const cooldownCutoff = new Date(now - REMINDER_COOLDOWN_MS);
+const sweep = async ({ manual = false, ignoreCooldown = false } = {}) => {
+    const template = await getTemplateByKey('cart_abandonment', { bypassCache: true });
+    if (!manual && template && template.isEnabled === false) {
+        return { sentCount: 0, skipped: true };
+    }
 
-    const carts = await Cart.find({
+    const abandonAfterMinutes = Math.max(1, Number(template?.abandonAfterMinutes) || 60);
+    const sweepWindowMinutes = Math.max(5, Number(template?.sweepWindowMinutes) || 60);
+    const cooldownHours = Math.max(0, Number(template?.cooldownHours ?? 24));
+
+    const now = Date.now();
+    const staleBefore = new Date(now - abandonAfterMinutes * 60 * 1000);
+    const windowStart = new Date(staleBefore.getTime() - sweepWindowMinutes * 60 * 1000);
+    const cooldownCutoff = new Date(now - cooldownHours * 60 * 60 * 1000);
+
+    const query = {
         'items.0': { $exists: true },
-        updatedAt: { $gte: windowStart, $lte: staleBefore },
-        $or: [
+        updatedAt: { $gte: windowStart, $lte: staleBefore }
+    };
+    if (!ignoreCooldown && cooldownHours > 0) {
+        query.$or = [
             { lastAbandonReminderAt: null },
             { lastAbandonReminderAt: { $lte: cooldownCutoff } }
-        ]
-    }).populate('user', 'name phone fcmToken role');
+        ];
+    }
 
+    const carts = await Cart.find(query).populate('user', 'name phone fcmToken role');
+
+    let sentCount = 0;
     for (const cart of carts) {
         const user = cart.user;
         if (!user || user.role !== 'user') continue;
 
-        await sendReminder(user);
+        await sendReminder(user, cart.items?.length || 1, template);
+        sentCount += 1;
 
         cart.lastAbandonReminderAt = new Date();
         await cart.save();
     }
+
+    if (sentCount > 0 || manual) {
+        await NotificationTemplate.updateOne(
+            { key: 'cart_abandonment' },
+            { $set: { lastRunAt: new Date(), lastSentCount: sentCount } }
+        ).catch(() => {});
+    }
+
+    return { sentCount };
 };
 
 let started = false;
@@ -63,6 +99,7 @@ let started = false;
 const startCartAbandonmentScheduler = () => {
     if (started) return;
     started = true;
+    ensureSeededOnce().catch((err) => console.error('Failed to seed notification templates:', err.message));
     cron.schedule('*/15 * * * *', () => {
         sweep().catch((error) => console.error('Cart abandonment sweep failed:', error));
     });

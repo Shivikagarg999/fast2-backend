@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Order = require("../../models/order");
 const Driver = require("../../models/driver");
 const DriverEarning = require('../../models/driverEarnings');
-const { sendNotification } = require("../../services/notificationService");
+const { sendTemplatedNotification } = require("../../services/notificationService");
 const { notifyOrderTaken } = require("../../services/driverNotificationService");
 const { emitOrderTaken, serverLog, getIo } = require("../../socketManager");
 const { formatOrderAmounts, formatOrdersAmounts } = require("../../utils/orderAmounts");
@@ -428,10 +428,10 @@ exports.markOrderDelivered = async (req, res) => {
     await order.save();
 
     if (order.user) {
-      await sendNotification(
+      await sendTemplatedNotification(
         order.user,
-        "Order Delivered",
-        `Your order #${order.orderId} has been delivered. Enjoy!`,
+        'order_delivered',
+        { orderId: order.orderId },
         "order",
         order._id,
         { orderId: order.orderId, status: order.status }
@@ -873,13 +873,11 @@ exports.sendConfirmationOtp = async (req, res) => {
       await order.save();
     }
 
-    const message = `Your GMKart Delivery Code is ${secretCode}. Please share this with the driver to receive your package.`;
-
     if (order.user) {
-      await sendNotification(
+      await sendTemplatedNotification(
         order.user._id,
-        "Delivery Confirmation Code",
-        message,
+        'delivery_otp',
+        { secretCode, orderId: order.orderId },
         "order",
         order._id,
         { secretCode, orderId: order.orderId }

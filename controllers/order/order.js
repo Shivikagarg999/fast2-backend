@@ -27,13 +27,24 @@ const razorpay = new Razorpay({
   key_secret: process.env.RAZORPAY_KEY_SECRET
 });
 
-const notifyOrderPlaced = async (order, userId, title = 'Order Placed Successfully', message = null, type = 'order') => {
+const notifyOrderPlaced = async (order, userId, title = null, message = null, type = 'order', templateKey = 'order_placed') => {
   try {
     const notificationService = require('../../services/notificationService');
-    await notificationService.sendNotification(
+    if (title || message) {
+      await notificationService.sendNotification(
+        userId,
+        title || 'Order Placed Successfully',
+        message || `Your order #${order.orderId} has been placed.`,
+        type,
+        order.orderId,
+        { orderId: order.orderId }
+      );
+      return;
+    }
+    await notificationService.sendTemplatedNotification(
       userId,
-      title,
-      message || `Your order #${order.orderId} has been placed.`,
+      templateKey,
+      { orderId: order.orderId },
       type,
       order.orderId,
       { orderId: order.orderId }
@@ -1098,9 +1109,10 @@ exports.verifyRazorpayPayment = async (req, res) => {
     await notifyOrderPlaced(
       order,
       order.user,
-      'Payment Successful',
-      `Payment for order #${order.orderId} verified successfully.`,
-      'payment'
+      null,
+      null,
+      'payment',
+      'payment_verified'
     );
     if (intent) {
       await notifyDriversForOrder(order, order.user);
@@ -1215,9 +1227,10 @@ const handlePaymentCaptured = async (payment) => {
       await notifyOrderPlaced(
         order,
         order.user,
-        'Payment Successful',
-        `We have received your payment for order #${order.orderId}.`,
-        'payment'
+        null,
+        null,
+        'payment',
+        'payment_success'
       );
       if (placedFromIntent) {
         await notifyDriversForOrder(order, order.user);
@@ -1252,10 +1265,10 @@ const handlePaymentFailed = async (payment) => {
       // Send Notification
       try {
         const notificationService = require('../../services/notificationService');
-        await notificationService.sendNotification(
+        await notificationService.sendTemplatedNotification(
           order.user,
-          'Payment Failed',
-          `Payment for order #${order.orderId} failed. Please try again.`,
+          'payment_failed',
+          { orderId: order.orderId },
           'payment',
           order.orderId,
           { orderId: order.orderId }
@@ -1323,9 +1336,10 @@ const handleOrderPaid = async (orderEntity) => {
         await notifyOrderPlaced(
           order,
           order.user,
-          'Payment Successful',
-          `We have received your payment for order #${order.orderId}.`,
-          'payment'
+          null,
+          null,
+          'payment',
+          'payment_success'
         );
         await notifyDriversForOrder(order, order.user);
         await notifySellersForOrder(order);
@@ -1560,9 +1574,10 @@ exports.confirmCashfreePayment = async (req, res) => {
       await notifyOrderPlaced(
         order,
         order.user,
-        'Payment Successful',
-        `Payment for order #${order.orderId} verified successfully.`,
-        'payment'
+        null,
+        null,
+        'payment',
+        'payment_verified'
       );
       if (intent) {
         await notifyDriversForOrder(order, order.user);
@@ -1671,9 +1686,10 @@ const handleCashfreePaymentSuccess = async (data) => {
       await notifyOrderPlaced(
         order,
         order.user,
-        'Payment Successful',
-        `We have received your payment for order #${order.orderId}.`,
-        'payment'
+        null,
+        null,
+        'payment',
+        'payment_success'
       );
       if (placedFromIntent) {
         await notifyDriversForOrder(order, order.user);
@@ -1708,10 +1724,10 @@ const handleCashfreePaymentFailed = async (data) => {
 
       try {
         const notificationService = require('../../services/notificationService');
-        await notificationService.sendNotification(
+        await notificationService.sendTemplatedNotification(
           order.user,
-          'Payment Failed',
-          `Payment for order #${order.orderId} failed. Please try again.`,
+          'payment_failed',
+          { orderId: order.orderId },
           'payment',
           order.orderId,
           { orderId: order.orderId }

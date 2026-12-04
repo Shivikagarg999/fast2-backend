@@ -153,8 +153,12 @@ exports.notifyOrderTaken = async (acceptedByDriverId, orderId, orderCustomId) =>
 
         if (!drivers.length) return;
 
-        const title = 'Order Taken';
-        const body = `Order #${orderCustomId} has been accepted by another driver.`;
+        const { resolveNotification } = require('./notificationTemplateService');
+        const resolved = await resolveNotification('driver_order_taken', { orderId: orderCustomId });
+        if (resolved && !resolved.isEnabled) return;
+
+        const title = resolved?.title || 'Order Taken';
+        const body = resolved?.body || `Order #${orderCustomId} has been accepted by another driver.`;
         const data = {
             orderId: String(orderId),
             orderCustomId: String(orderCustomId),
@@ -196,8 +200,12 @@ exports.notifyNearbyDrivers = async (lat, lng, orderId, orderCustomId, deliveryP
             return;
         }
 
-        const title = 'New Order Available!';
-        const body = `Order #${orderCustomId} is ready for pickup near you.`;
+        const { resolveNotification } = require('./notificationTemplateService');
+        const resolved = await resolveNotification('driver_new_order', { orderId: orderCustomId });
+        if (resolved && !resolved.isEnabled) return;
+
+        const title = resolved?.title || 'New Order Available!';
+        const body = resolved?.body || `Order #${orderCustomId} is ready for pickup near you.`;
         const data = {
             orderId: String(orderId),
             orderCustomId: String(orderCustomId),

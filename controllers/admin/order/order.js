@@ -385,10 +385,10 @@ const assignDriver = async (req, res) => {
       try {
         const notificationService = require('../../../services/notificationService');
         const driverName = updatedOrder.driver?.personalInfo?.name || 'Your driver';
-        await notificationService.sendNotification(
+        await notificationService.sendTemplatedNotification(
           updatedOrder.user._id || updatedOrder.user,
-          'Driver Assigned',
-          `${driverName} is picking up your order #${updatedOrder.orderId}.`,
+          'driver_assigned',
+          { driverName, orderId: updatedOrder.orderId },
           'delivery',
           updatedOrder.orderId,
           { orderId: updatedOrder.orderId, driverId: driverId }

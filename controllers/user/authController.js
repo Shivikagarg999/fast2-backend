@@ -102,10 +102,10 @@ exports.register = async (req, res) => {
         let debugError = null;
         try {
             const notificationService = require("../../services/notificationService");
-            await notificationService.sendNotification(
+            await notificationService.sendTemplatedNotification(
                 user._id,
-                'Welcome to GMKart!',
-                'Thanks for joining us. Check out our latest products!',
+                'welcome',
+                { name: user.name || 'there' },
                 'promo',
                 null
             );

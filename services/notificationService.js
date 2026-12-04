@@ -1,6 +1,7 @@
 const admin = require('../config/firebase');
 const Notification = require('../models/notification');
 const User = require('../models/user');
+const { resolveNotification } = require('./notificationTemplateService');
 
 /**
  * Send a notification (In-App + Push)
@@ -63,36 +64,43 @@ exports.sendNotification = async (userId, title, body, type = 'system', referenc
     }
 };
 
+const STATUS_TEMPLATE_MAP = {
+    confirmed: 'order_confirmed',
+    packed: 'order_packed',
+    'out-of-delivery': 'order_out_for_delivery',
+    out_for_delivery: 'order_out_for_delivery',
+    delivered: 'order_delivered',
+    cancelled: 'order_cancelled',
+};
+
+/**
+ * Send a notification rendered from an admin-editable NotificationTemplate.
+ * No-ops if the admin has disabled that template.
+ */
+exports.sendTemplatedNotification = async (
+    userId,
+    templateKey,
+    vars = {},
+    type = 'system',
+    referenceId = null,
+    data = {}
+) => {
+    const resolved = await resolveNotification(templateKey, vars);
+    if (!resolved || !resolved.isEnabled) return null;
+    return exports.sendNotification(userId, resolved.title, resolved.body, type, referenceId, data);
+};
+
 /**
  * Helper: Notification for Order Status Change
  */
 exports.notifyOrderStatus = async (userId, orderId, status) => {
-    let title = 'Order Update';
-    let body = `Your order #${orderId} is now ${status}`;
-
-    switch (status) {
-        case 'confirmed':
-            title = 'Order Confirmed';
-            body = `Your order #${orderId} has been confirmed and is being packed.`;
-            break;
-        case 'packed':
-            title = 'Order Packed';
-            body = `Good news! Your order #${orderId} is packed and ready.`;
-            break;
-        case 'out-of-delivery': // check exact enum in Order model
-        case 'out_for_delivery':
-            title = 'Out for Delivery';
-            body = `Our partner is on their way with your order #${orderId}.`;
-            break;
-        case 'delivered':
-            title = 'Order Delivered';
-            body = `Your order #${orderId} has been delivered. Enjoy!`;
-            break;
-        case 'cancelled':
-            title = 'Order Cancelled';
-            body = `Your order #${orderId} has been cancelled.`;
-            break;
-    }
-
-    await exports.sendNotification(userId, title, body, 'order', orderId, { orderId, status });
+    const templateKey = STATUS_TEMPLATE_MAP[status] || 'order_status_default';
+    await exports.sendTemplatedNotification(
+        userId,
+        templateKey,
+        { orderId, status },
+        'order',
+        orderId,
+        { orderId, status }
+    );
 };
