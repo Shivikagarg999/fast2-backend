@@ -40,6 +40,7 @@ const whatsappOrderSchema = new mongoose.Schema(
       type: String,
       enum: [
         "awaiting_pincode",
+        "awaiting_name",
         "awaiting_address",
         "awaiting_payment_method",
         "awaiting_coupon",

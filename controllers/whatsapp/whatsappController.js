@@ -42,10 +42,12 @@ const getOrCreateWhatsappUser = async (waId) => {
 const PINCODE_PROMPT =
   "Please share your 6-digit delivery pincode to check if these items are deliverable to your area (e.g. 474001):";
 
+const NAME_PROMPT = "Please share your full name for the delivery (e.g. Rahul Sharma):";
+
 const ADDRESS_PROMPT =
-  "Please share your name and delivery address, one line each:\n\n" +
-  "Name\nAddress (house/flat no., street, locality)\nCity\nState\n\n" +
-  "Example:\nRahul Sharma\n12 MG Road, Sector 4\nGwalior\nMadhya Pradesh";
+  "Please share your delivery address, one line each:\n\n" +
+  "Address (house/flat no., street, locality)\nCity\nState\n\n" +
+  "Example:\n12 MG Road, Sector 4\nGwalior\nMadhya Pradesh";
 
 // Extracts a 6-digit Indian pincode from the customer's reply (accepts
 // "474001", "474 001", or "pincode 474001").
@@ -57,41 +59,62 @@ const parsePincode = (text) => {
   return match ? match[1] : null;
 };
 
-// Parses the customer's name + address after pincode verification. Supports
-// the 4-line format from ADDRESS_PROMPT, an optional trailing pincode, or a
-// shorter Name + Address reply when city/state were already resolved from
-// the pincode.
+const parseName = (text) => {
+  const cleaned = String(text || "").trim().replace(/\s+/g, " ");
+  if (cleaned.length < 2 || /^\d+$/.test(cleaned)) return null;
+  return cleaned;
+};
+
+// Parses the customer's delivery address after pincode and name are collected.
+// Supports the 3-line format from ADDRESS_PROMPT, an optional trailing pincode,
+// or a shorter address reply when city/state were already resolved from the pincode.
 const parseAddressDetails = (text, fallbackAddress = {}) => {
-  const parts = String(text || "")
-    .split(/\n|,/)
-    .map((part) => part.trim())
+  const lines = String(text || "")
+    .split(/\n/)
+    .map((line) => line.trim())
     .filter(Boolean);
 
-  if (parts.length < 2) return null;
+  if (!lines.length) return null;
 
   let pinCode = fallbackAddress.pinCode || null;
-  if (/^\d{6}$/.test(parts[parts.length - 1])) {
-    pinCode = parts.pop();
+  if (/^\d{6}$/.test(lines[lines.length - 1])) {
+    pinCode = lines.pop();
+  } else {
+    const lastLineParts = lines[lines.length - 1].split(",").map((p) => p.trim()).filter(Boolean);
+    if (lastLineParts.length > 1 && /^\d{6}$/.test(lastLineParts[lastLineParts.length - 1])) {
+      pinCode = lastLineParts.pop();
+      lines[lines.length - 1] = lastLineParts.join(", ");
+    }
   }
-  if (!pinCode || !/^\d{6}$/.test(pinCode) || parts.length < 2) return null;
 
-  const name = parts[0];
+  const name = fallbackAddress.name || "";
+  if (!name || !pinCode || !/^\d{6}$/.test(pinCode) || !lines.length) return null;
+
   let addressLine = "";
   let city = fallbackAddress.city || "";
   let state = fallbackAddress.state || "";
 
-  if (parts.length >= 4) {
-    state = parts[parts.length - 1];
-    city = parts[parts.length - 2];
-    addressLine = parts.slice(1, parts.length - 2).join(", ");
-  } else if (parts.length === 3 && !city) {
-    city = parts[2];
-    addressLine = parts[1];
+  if (lines.length >= 3) {
+    state = lines[lines.length - 1];
+    city = lines[lines.length - 2];
+    addressLine = lines.slice(0, lines.length - 2).join(", ");
+  } else if (city && state) {
+    addressLine = lines.join(", ");
   } else {
-    addressLine = parts.slice(1).join(", ");
+    const parts = lines.join(", ").split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      state = parts[parts.length - 1];
+      city = parts[parts.length - 2];
+      addressLine = parts.slice(0, parts.length - 2).join(", ");
+    } else if (parts.length === 2 && !city) {
+      addressLine = parts[0];
+      city = parts[1];
+    } else {
+      addressLine = parts.join(", ");
+    }
   }
 
-  if (!name || !addressLine || !city || !state) return null;
+  if (!addressLine || !city || !state) return null;
 
   return { name, addressLine, city, state, pinCode };
 };
@@ -319,11 +342,15 @@ exports.receiveWebhook = async (req, res) => {
 
       const awaiting = await WhatsappOrder.findOne({
         whatsappPhone: from,
-        status: { $in: ["awaiting_pincode", "awaiting_address", "awaiting_coupon"] }
+        status: { $in: ["awaiting_pincode", "awaiting_name", "awaiting_address", "awaiting_coupon"] }
       }).sort({ createdAt: -1 });
 
       if (awaiting?.status === "awaiting_pincode") {
         await handlePincodeReply(awaiting, text);
+        return;
+      }
+      if (awaiting?.status === "awaiting_name") {
+        await handleNameReply(awaiting, text);
         return;
       }
       if (awaiting?.status === "awaiting_address") {
@@ -392,8 +419,8 @@ const handleCartOrder = async (from, order) => {
   const user = await getOrCreateWhatsappUser(from);
   const subtotal = resolvedItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
-  // Ask for pincode first to verify product deliverability before collecting
-  // the full name and address — final billing (delivery/handling/GST) is
+  // Ask for pincode first to verify product deliverability, then collect
+  // name and address sequentially — final billing (delivery/handling/GST) is
   // calculated in handleAddressReply once the full address is in.
   await WhatsappOrder.create({
     whatsappPhone: from,
@@ -510,7 +537,7 @@ const markOrderUndeliverable = async (whatsappOrder, shippingAddress, pinCode, n
 
 // Customer replied with their 6-digit pincode — check if every product in the
 // cart can be delivered there. If yes, resolve coordinates (and city/state)
-// and ask for their name and address; otherwise tell them it's not deliverable.
+// and ask for their name; otherwise tell them it's not deliverable.
 const handlePincodeReply = async (whatsappOrder, text) => {
   const pinCode = parsePincode(text);
   if (!pinCode) {
@@ -534,16 +561,41 @@ const handlePincodeReply = async (whatsappOrder, text) => {
     ...(coords?.state && { state: coords.state }),
     ...(coords && { lat: coords.lat, lng: coords.lng })
   };
-  whatsappOrder.status = "awaiting_address";
+  whatsappOrder.status = "awaiting_name";
   await whatsappOrder.save();
 
   await whatsappService.sendText(
     whatsappOrder.whatsappPhone,
-    `Great! Delivery is available at pincode ${pinCode} ✅\n\n${ADDRESS_PROMPT}`
+    `Great! Delivery is available at pincode ${pinCode} ✅\n\n${NAME_PROMPT}`
   );
 };
 
-// Customer replied with their name and delivery address after pincode check —
+// Customer replied with their name after pincode verification — save it and
+// ask for their delivery address next.
+const handleNameReply = async (whatsappOrder, text) => {
+  const name = parseName(text);
+  if (!name) {
+    await whatsappService.sendText(
+      whatsappOrder.whatsappPhone,
+      `Please enter a valid name.\n\n${NAME_PROMPT}`
+    );
+    return;
+  }
+
+  whatsappOrder.shippingAddress.name = name;
+  whatsappOrder.status = "awaiting_address";
+  await whatsappOrder.save();
+
+  const { city, state, pinCode } = whatsappOrder.shippingAddress;
+  const prompt =
+    city && state
+      ? `Thanks, ${name}! Please share your delivery address (house/flat no., street, locality) for ${city}, ${state} - ${pinCode}:`
+      : `Thanks, ${name}!\n\n${ADDRESS_PROMPT}`;
+
+  await whatsappService.sendText(whatsappOrder.whatsappPhone, prompt);
+};
+
+// Customer replied with their delivery address after pincode and name —
 // parses it, calculates pricing, and moves on to the payment-method prompt.
 const handleAddressReply = async (whatsappOrder, text) => {
   const parsed = parseAddressDetails(text, whatsappOrder.shippingAddress);
