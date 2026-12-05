@@ -4,7 +4,6 @@ const adminShopController = require('../../controllers/admin/shop');
 const { adminAuth } = require('../../middlewares/adminAuth');
 const upload = require('../../middlewares/upload');
 
-// All routes here should be protected by admin authentication
 router.use(adminAuth);
 
 router.get('/', adminShopController.getAllShops);

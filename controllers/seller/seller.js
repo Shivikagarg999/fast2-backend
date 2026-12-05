@@ -1,5 +1,4 @@
 const Seller = require('../../models/seller');
-const Promotor = require('../../models/promotor');
 const Shop = require('../../models/shop');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -15,8 +14,7 @@ exports.registerSeller = async (req, res) => {
       gstNumber,
       panNumber,
       address,
-      bankDetails,
-      promotor
+      bankDetails
     } = req.body;
 
     const existingSeller = await Seller.findOne({
@@ -41,17 +39,6 @@ exports.registerSeller = async (req, res) => {
       });
     }
 
-    let promotorData = null;
-    if (promotor) {
-      promotorData = await Promotor.findById(promotor);
-      if (!promotorData) {
-        return res.status(404).json({
-          success: false,
-          message: 'Promotor not found'
-        });
-      }
-    }
-
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const newSeller = new Seller({
@@ -64,7 +51,6 @@ exports.registerSeller = async (req, res) => {
       panNumber,
       address,
       bankDetails,
-      promotor,
       approvalStatus: 'pending'
     });
 
@@ -110,12 +96,7 @@ exports.registerSeller = async (req, res) => {
           email: newSeller.email,
           businessName: newSeller.businessName,
           approvalStatus: newSeller.approvalStatus
-        },
-        promotor: promotorData ? {
-          id: promotorData._id,
-          name: promotorData.name,
-          city: promotorData.address.city
-        } : null
+        }
       }
     });
 
@@ -191,7 +172,6 @@ exports.getProfile = async (req, res) => {
   try {
     const seller = await Seller.findById(req.seller._id)
       .select('-password')
-      .populate('promotor', 'name email phone address commissionRate commissionType')
       .populate('shop', 'shopName slug logo coverImage shopType isActive status');
 
     if (!seller) {

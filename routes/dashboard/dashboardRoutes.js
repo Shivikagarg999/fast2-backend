@@ -5,6 +5,5 @@ const dashboardController = require('../../controllers/dashboard/dashboardContro
 router.get('/overview', dashboardController.getDashboardOverview);
 router.get('/daily-sales', dashboardController.getDailySales);
 router.get('/top-sellers', dashboardController.getTopSellers);
-router.get('/top-promotors', dashboardController.getTopPromotors);
 
 module.exports = router;

@@ -297,17 +297,6 @@ const orderSchema = new mongoose.Schema(
         },
         paidAt: { type: Date }
       },
-      promotor: {
-        commissionAmount: { type: Number, default: 0 },
-        commissionType: { type: String, enum: ["percentage", "fixed"], default: "percentage" },
-        commissionRate: { type: Number, default: 0 },
-        payoutStatus: {
-          type: String,
-          enum: ["pending", "processing", "paid", "failed"],
-          default: "pending"
-        },
-        paidAt: { type: Date }
-      },
       platform: {
         serviceFee: { type: Number, default: 0 },
         gstCollection: { type: Number, default: 0 }
@@ -444,39 +433,14 @@ orderSchema.methods.calculatePayouts = async function () {
   this.payout.platform.serviceFee = platformFee;
   this.payout.platform.gstCollection = gstOnPlatformFee;
 
-  let promotorCommission = 0;
-  for (const item of this.items) {
-    const product = products.find(p => p._id.toString() === item.product.toString());
-    if (product && product.promotor && product.promotor.id) {
-      const commissionRate = product.promotor.commissionRate || 5;
-      const commissionType = product.promotor.commissionType || 'percentage';
-
-      let commissionAmount = 0;
-      if (commissionType === 'percentage') {
-        commissionAmount = (item.price * item.quantity * commissionRate) / 100;
-      } else if (commissionType === 'fixed') {
-        commissionAmount = product.promotor.commissionAmount * item.quantity;
-      }
-
-      promotorCommission += commissionAmount;
-    }
-  }
-
-  this.payout.promotor.commissionAmount = promotorCommission;
-  this.payout.promotor.commissionRate = 5;
 };
 
 orderSchema.methods.createPayoutRecords = async function () {
   const SellerPayout = mongoose.model('SellerPayout');
-  const PromotorPayout = mongoose.model('PromotorPayout');
-  const Product = mongoose.model('Product');
   const Seller = mongoose.model('Seller');
 
   const seller = await Seller.findById(this.seller);
   if (!seller) return;
-
-  const productIds = this.items.map(item => item.product);
-  const products = await Product.find({ _id: { $in: productIds } });
 
   const platformFeePercentage = 10;
   const gstRate = 18;
@@ -505,34 +469,6 @@ orderSchema.methods.createPayoutRecords = async function () {
   });
 
   await sellerPayout.save();
-
-  for (const item of this.items) {
-    const product = products.find(p => p._id.toString() === item.product.toString());
-    if (product && product.promotor && product.promotor.id) {
-      const commissionRate = product.promotor.commissionRate || 5;
-      const commissionType = product.promotor.commissionType || 'percentage';
-
-      let commissionAmount = 0;
-      if (commissionType === 'percentage') {
-        commissionAmount = (item.price * item.quantity * commissionRate) / 100;
-      } else if (commissionType === 'fixed') {
-        commissionAmount = product.promotor.commissionAmount * item.quantity;
-      }
-
-      const promotorPayout = new PromotorPayout({
-        order: this._id,
-        promotor: product.promotor.id,
-        seller: this.seller,
-        commissionType: commissionType,
-        commissionRate: commissionRate,
-        orderAmount: item.price * item.quantity,
-        commissionAmount: commissionAmount,
-        status: "pending"
-      });
-
-      await promotorPayout.save();
-    }
-  }
 };
 
 orderSchema.virtual('displayAmount').get(function () {

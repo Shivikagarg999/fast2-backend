@@ -37,11 +37,6 @@ const getProductReport = async (req, res) => {
     const productQuery = Product.find(filter)
       .populate("seller", "name email phone businessName")
       .populate("category", "name")
-      .populate({
-        path: "promotor.id",
-        model: "Promotor",
-        select: "name email phone commissionRate"
-      })
       .sort({ createdAt: -1 });
 
     if (!exportAll) {
@@ -93,8 +88,6 @@ const getProductReport = async (req, res) => {
         sellerName: product.seller?.businessName || product.seller?.name || 'N/A',
         sellerEmail: product.seller?.email || 'N/A',
         sellerPhone: product.seller?.phone || 'N/A',
-        promotorName: product.promotor?.id?.name || 'N/A',
-        promotorCommissionRate: product.promotor?.commissionRate || 0,
         totalQuantitySold,
         totalRevenue,
         totalOrdersCount,
@@ -145,7 +138,7 @@ const getProductReport = async (req, res) => {
         'Product Name', 'Category', 'Price', 'Old Price', 'Discount (%)',
         'GST (%)', 'HSN Code', 'Current Stock', 'Stock Status',
         'Total Quantity Sold', 'Total Revenue', 'Total Orders',
-        'Seller Name', 'Seller Email', 'Promotor Name', 'Promotor Commission (%)',
+        'Seller Name', 'Seller Email',
         'Is Active', 'Created At'
       ];
 
@@ -154,7 +147,7 @@ const getProductReport = async (req, res) => {
         product.discountPercentage, product.gstPercent, product.hsnCode,
         product.currentStock, product.stockStatus, product.totalQuantitySold,
         product.totalRevenue, product.totalOrdersCount, product.sellerName,
-        product.sellerEmail, product.promotorName, product.promotorCommissionRate,
+        product.sellerEmail,
         product.isActive, product.createdAt
       ]);
 

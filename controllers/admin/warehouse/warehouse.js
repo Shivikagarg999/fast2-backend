@@ -15,7 +15,6 @@ const getWarehouses = async (req, res) => {
   try {
     const warehouses = await Warehouse.find()
       .sort({ createdAt: -1 })
-      .populate('promotor')
       .populate('products');
     res.json(warehouses);
   } catch (err) {
@@ -26,7 +25,6 @@ const getWarehouses = async (req, res) => {
 const getWarehouseById = async (req, res) => {
   try {
     const warehouse = await Warehouse.findById(req.params.id)
-      .populate('promotor')
       .populate('products');
     if (!warehouse) return res.status(404).json({ error: 'Warehouse not found' });
     res.json(warehouse);

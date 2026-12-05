@@ -52,12 +52,6 @@ const productSchema = new mongoose.Schema({
   unit: { type: String },
   unitValue: { type: Number },
 
-  promotor: {
-    id: { type: mongoose.Schema.Types.ObjectId, ref: 'Promotor' },
-    commissionRate: { type: Number, default: 0 },
-    commissionType: { type: String, enum: ['percentage', 'fixed'], default: 'percentage' },
-    commissionAmount: { type: Number, default: 0 }
-  },
   seller: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Seller',},

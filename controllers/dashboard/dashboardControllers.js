@@ -1,7 +1,6 @@
 const Order = require("../../models/order");
 const Product = require("../../models/product");
 const Seller = require("../../models/seller");
-const Promotor = require("../../models/promotor");
 
 const getDashboardOverview = async (req, res) => {
   try {
@@ -71,7 +70,6 @@ const getDashboardOverview = async (req, res) => {
           },
           platformServiceFee: { $sum: "$payout.platform.serviceFee" },
           platformGstCollection: { $sum: "$payout.platform.gstCollection" },
-          promotorCommission: { $sum: "$payout.promotor.commissionAmount" },
           sellerPayable: { $sum: "$payout.seller.payableAmount" },
           sellerGstDeduction: { $sum: "$payout.seller.gstDeduction" },
           sellerTdsDeduction: { $sum: "$payout.seller.tdsDeduction" },
@@ -95,7 +93,6 @@ const getDashboardOverview = async (req, res) => {
 
     const totalProducts = await Product.countDocuments();
     const totalSellers = await Seller.countDocuments({ approvalStatus: 'approved' });
-    const totalPromotors = await Promotor.countDocuments({ active: true });
 
     const result = orders[0] || {
       totalRevenue: 0,
@@ -105,7 +102,6 @@ const getDashboardOverview = async (req, res) => {
       totalOnlinePayment: 0,
       platformServiceFee: 0,
       platformGstCollection: 0,
-      promotorCommission: 0,
       sellerPayable: 0,
       sellerGstDeduction: 0,
       sellerTdsDeduction: 0,
@@ -146,13 +142,11 @@ const getDashboardOverview = async (req, res) => {
           gstDeduction: result.sellerGstDeduction,
           tdsDeduction: result.sellerTdsDeduction,
           netAmount: result.sellerNetAmount
-        },
-        promotorCommission: result.promotorCommission
+        }
       },
       totals: {
         products: totalProducts,
-        sellers: totalSellers,
-        promotors: totalPromotors
+        sellers: totalSellers
       }
     });
   } catch (error) {
@@ -268,113 +262,8 @@ const getTopSellers = async (req, res) => {
   }
 };
 
-const getTopPromotors = async (req, res) => {
-  try {
-    const { filter } = req.query;
-    let startDate, endDate;
-
-    const now = new Date();
-    switch (filter) {
-      case 'week':
-        startDate = new Date(now.setDate(now.getDate() - 7));
-        break;
-      case 'month':
-        startDate = new Date(now.setMonth(now.getMonth() - 1));
-        break;
-      case 'year':
-        startDate = new Date(now.setFullYear(now.getFullYear() - 1));
-        break;
-      default:
-        startDate = new Date(now.setDate(now.getDate() - 30));
-    }
-
-    const topPromotors = await Seller.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startDate, $lte: new Date() },
-          approvalStatus: 'approved'
-        }
-      },
-      {
-        $group: {
-          _id: "$promotor",
-          sellersAdded: { $sum: 1 },
-          totalProducts: { $sum: { $size: "$products" } }
-        }
-      },
-      { $sort: { sellersAdded: -1 } },
-      { $limit: 10 },
-      {
-        $lookup: {
-          from: "promotors",
-          localField: "_id",
-          foreignField: "_id",
-          as: "promotorInfo"
-        }
-      },
-      { $unwind: "$promotorInfo" },
-      {
-        $lookup: {
-          from: "orders",
-          let: { promotorId: "$_id" },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $and: [
-                    { $gte: ["$createdAt", startDate] },
-                    { $lte: ["$createdAt", new Date()] }
-                  ]
-                }
-              }
-            },
-            {
-              $lookup: {
-                from: "sellers",
-                localField: "seller",
-                foreignField: "_id",
-                as: "sellerInfo"
-              }
-            },
-            { $unwind: "$sellerInfo" },
-            {
-              $match: {
-                $expr: { $eq: ["$sellerInfo.promotor", "$$promotorId"] }
-              }
-            },
-            {
-              $group: {
-                _id: null,
-                totalCommission: { $sum: "$payout.promotor.commissionAmount" }
-              }
-            }
-          ],
-          as: "commissionData"
-        }
-      },
-      {
-        $project: {
-          promotorId: "$_id",
-          promotorName: "$promotorInfo.name",
-          email: "$promotorInfo.email",
-          phone: "$promotorInfo.phone",
-          city: "$promotorInfo.address.city",
-          sellersAdded: 1,
-          totalProducts: 1,
-          totalCommission: { $ifNull: [{ $arrayElemAt: ["$commissionData.totalCommission", 0] }, 0] }
-        }
-      }
-    ]);
-
-    res.json({ topPromotors });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-};
-
 module.exports = {
   getDashboardOverview,
   getDailySales,
-  getTopSellers,
-  getTopPromotors
+  getTopSellers
 };

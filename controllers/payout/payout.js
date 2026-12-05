@@ -806,33 +806,12 @@ const getPayoutSummary = async (req, res) => {
       }
     ]);
 
-    const promotorPayouts = await PromotorPayout.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startDate, $lte: endDate },
-          status: { $nin: ['cancelled', 'failed'] }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalCommission: { $sum: "$commissionAmount" },
-          totalPayouts: { $sum: 1 }
-        }
-      }
-    ]);
-
     const sellerPayoutResult = sellerPayouts[0] || {
       totalAmount: 0,
       totalOrders: 0,
       totalPlatformFee: 0,
       totalGst: 0,
       totalTds: 0
-    };
-
-    const promotorPayoutResult = promotorPayouts[0] || {
-      totalCommission: 0,
-      totalPayouts: 0
     };
 
     res.json({
@@ -842,10 +821,6 @@ const getPayoutSummary = async (req, res) => {
         totalPlatformFee: sellerPayoutResult.totalPlatformFee,
         totalGst: sellerPayoutResult.totalGst,
         totalTds: sellerPayoutResult.totalTds
-      },
-      promotorPayouts: {
-        totalCommission: promotorPayoutResult.totalCommission,
-        totalPayouts: promotorPayoutResult.totalPayouts
       },
       platformEarnings: {
         serviceFee: sellerPayoutResult.totalPlatformFee,
@@ -1015,12 +990,8 @@ module.exports = {
   getSellerOwnPayouts,
   requestPayout,
   processBulkPayout,
-  processBulkPromotorPayout,
   getSellerPayouts,
-  getPromotorPayouts,
   updateSellerPayoutStatus,
-  updatePromotorPayoutStatus,
   getPayoutSummary,
-  getSellerPayoutDetails,
-  getPromotorPayoutDetails
+  getSellerPayoutDetails
 };

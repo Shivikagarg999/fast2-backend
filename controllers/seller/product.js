@@ -1,7 +1,6 @@
 const Seller = require('../../models/seller');
 const Product = require('../../models/product');
 const Warehouse = require('../../models/warehouse');
-const Promotor = require('../../models/promotor');
 const Category = require('../../models/category');
 const Subcategory = require('../../models/subcategory');
 const Order = require('../../models/order');
@@ -55,7 +54,7 @@ exports.addProduct = async (req, res) => {
       }
     }
 
-    const seller = await Seller.findById(sellerId).populate('promotor');
+    const seller = await Seller.findById(sellerId);
 
     if (!seller) {
       return res.status(404).json({
@@ -107,15 +106,6 @@ exports.addProduct = async (req, res) => {
     }
 
     const stockStatus = productData.quantity > 0 ? 'in-stock' : 'out-of-stock';
-    const promotorCommission = seller.promotor?.commissionRate || 5;
-    const commissionType = seller.promotor?.commissionType || 'percentage';
-
-    let commissionAmount = 0;
-    if (commissionType === 'percentage') {
-      commissionAmount = (productData.price * promotorCommission) / 100;
-    } else {
-      commissionAmount = promotorCommission;
-    }
 
     const discountPercentage = productData.oldPrice > 0 ?
       Math.round(((productData.oldPrice - productData.price) / productData.oldPrice) * 100) : 0;
@@ -194,12 +184,6 @@ exports.addProduct = async (req, res) => {
       taxType: productTaxInfo.taxType,
       unit: productData.unit,
       unitValue: productData.unitValue,
-      promotor: {
-        id: seller.promotor?._id,
-        commissionRate: promotorCommission,
-        commissionType: commissionType,
-        commissionAmount: commissionAmount
-      },
       seller: sellerId,
       quantity: productData.quantity || 0,
       minOrderQuantity: productData.minOrderQuantity || 1,
@@ -243,13 +227,6 @@ exports.addProduct = async (req, res) => {
       await newProduct.save();
     }
 
-
-    if (seller.promotor?._id) {
-      await Promotor.findByIdAndUpdate(
-        seller.promotor._id,
-        { $inc: { totalProductsAdded: 1 } }
-      );
-    }
 
     res.status(201).json({
       success: true,
@@ -297,7 +274,6 @@ exports.updateProduct = async (req, res) => {
     const parsedVariants = parseJSON(req.body.variants, existingProduct.variants || []);
     const parsedVideo = parseJSON(req.body.video, existingProduct.video || {});
     const parsedWarehouse = parseJSON(req.body.warehouse, existingProduct.warehouse || {});
-    const parsedPromotor = parseJSON(req.body.promotor, existingProduct.promotor || {});
     const incomingDelivery = parseJSON(req.body.delivery, {});
 
     let categoryId = existingProduct.category;
@@ -328,24 +304,6 @@ exports.updateProduct = async (req, res) => {
     const price = req.body.price !== undefined ? parseFloat(req.body.price) : existingProduct.price;
     const oldPrice = req.body.oldPrice !== undefined ? parseFloat(req.body.oldPrice) : existingProduct.oldPrice;
     const discountPercentage = oldPrice > 0 ? Math.round(((oldPrice - price) / oldPrice) * 100) : 0;
-
-    let promotorInfo = parsedPromotor;
-    if (req.body.price || req.body.commissionRate || req.body.promotor) {
-      const commissionRate = promotorInfo.commissionRate || 5;
-      const commissionType = promotorInfo.commissionType || 'percentage';
-      let commissionAmount = promotorInfo.commissionAmount;
-
-      if (commissionType === 'percentage') {
-        commissionAmount = (price * commissionRate) / 100;
-      } else {
-        commissionAmount = commissionRate;
-      }
-
-      promotorInfo = {
-        ...promotorInfo,
-        commissionAmount
-      };
-    }
 
     let quantity = existingProduct.quantity;
     let stockStatus = existingProduct.stockStatus;
@@ -468,7 +426,6 @@ exports.updateProduct = async (req, res) => {
       taxType: req.body.taxType || (foundCategory ? foundCategory.taxType : existingProduct.taxType),
       unit: req.body.unit !== undefined ? req.body.unit : existingProduct.unit,
       unitValue: req.body.unitValue !== undefined ? parseFloat(req.body.unitValue) : existingProduct.unitValue,
-      promotor: promotorInfo,
       quantity: quantity,
       minOrderQuantity: req.body.minOrderQuantity !== undefined ? parseInt(req.body.minOrderQuantity) : existingProduct.minOrderQuantity,
       maxOrderQuantity: req.body.maxOrderQuantity !== undefined ? parseInt(req.body.maxOrderQuantity) : existingProduct.maxOrderQuantity,

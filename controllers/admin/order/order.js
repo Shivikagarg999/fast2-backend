@@ -72,13 +72,6 @@ const downloadOrdersByStatusCSV = async (req, res) => {
       'Seller Payout Status',
       'Seller Paid At',
 
-      // Promotor Commission
-      'Promotor Commission Type',
-      'Promotor Commission Rate (%)',
-      'Promotor Commission Amount',
-      'Promotor Payout Status',
-      'Promotor Paid At',
-
       // Platform
       'Platform Service Fee',
       'Platform GST Collection',
@@ -98,7 +91,6 @@ const downloadOrdersByStatusCSV = async (req, res) => {
 
       const p = order.payout || {};
       const sellerPayout = p.seller || {};
-      const promotorPayout = p.promotor || {};
       const platformPayout = p.platform || {};
 
       return [
@@ -146,13 +138,6 @@ const downloadOrdersByStatusCSV = async (req, res) => {
         sellerPayout.netAmount ?? 0,
         sellerPayout.payoutStatus || 'N/A',
         sellerPayout.paidAt ? sellerPayout.paidAt.toISOString().split('T')[0] : 'N/A',
-
-        // Promotor Commission
-        promotorPayout.commissionType || 'N/A',
-        promotorPayout.commissionRate ?? 0,
-        promotorPayout.commissionAmount ?? 0,
-        promotorPayout.payoutStatus || 'N/A',
-        promotorPayout.paidAt ? promotorPayout.paidAt.toISOString().split('T')[0] : 'N/A',
 
         // Platform
         platformPayout.serviceFee ?? 0,
@@ -215,12 +200,7 @@ const getAllOrders = async (req, res) => {
       .populate({
         path: "seller",
         model: "Seller",
-        select: "name email phone businessName gstNumber panNumber fssaiNumber address bankDetails promotor approvalStatus isActive rating totalOrders totalEarnings shop createdAt updatedAt",
-        populate: {
-          path: "promotor",
-          model: "Promotor",
-          select: "name email phone address commissionRate commissionType totalCommissionEarned active aadharNumber panNumber bankDetails createdAt updatedAt"
-        }
+        select: "name email phone businessName gstNumber panNumber fssaiNumber address bankDetails approvalStatus isActive rating totalOrders totalEarnings shop createdAt updatedAt"
       })
       .populate("items.product", "name images price gstPercent description")
       .sort(sort)
@@ -522,12 +502,11 @@ const cancelOrder = async (req, res) => {
 };
 
 // Permanently deletes order documents (not the same as cancelOrder above,
-// which only sets status to "cancelled"). Also cleans up the SellerPayout/
-// PromotorPayout records created for each order and clears the order off
-// any driver it's still assigned to, so nothing is left pointing at a
-// deleted order. This is destructive and removes financial/audit history -
-// only use for genuinely unwanted records (e.g. test orders), not as a
-// substitute for cancellation.
+// which only sets status to "cancelled"). Also cleans up the SellerPayout
+// records created for each order and clears the order off any driver it's
+// still assigned to, so nothing is left pointing at a deleted order. This
+// is destructive and removes financial/audit history - only use for
+// genuinely unwanted records (e.g. test orders), not as a substitute for cancellation.
 const bulkDeleteOrders = async (req, res) => {
   try {
     const { orderIds } = req.body;
@@ -536,7 +515,6 @@ const bulkDeleteOrders = async (req, res) => {
     }
 
     const SellerPayout = mongoose.model("SellerPayout");
-    const PromotorPayout = mongoose.model("PromotorPayout");
 
     let deletedCount = 0;
     const errors = [];
@@ -550,7 +528,6 @@ const bulkDeleteOrders = async (req, res) => {
         }
 
         await SellerPayout.deleteMany({ order: order._id });
-        await PromotorPayout.deleteMany({ order: order._id });
         await Driver.updateMany(
           { "workInfo.currentOrder": order._id },
           { $set: { "workInfo.currentOrder": null } }

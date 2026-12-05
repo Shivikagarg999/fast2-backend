@@ -1,5 +1,4 @@
 const Seller = require('../../../models/seller');
-const Promotor = require('../../../models/promotor');
 const Product = require('../../../models/product');
 const bcrypt = require('bcryptjs');
 
@@ -14,16 +13,15 @@ exports.createSeller = async (req, res) => {
       panNumber,
       address,
       bankDetails,
-      promotor,
       password,
       approvalStatus = 'approved',
       isActive = true
     } = req.body;
 
-    if (!name || !email || !phone || !businessName || !promotor || !password) {
+    if (!name || !email || !phone || !businessName || !password) {
       return res.status(400).json({
         success: false,
-        message: 'Name, email, phone, business name, promotor and password are required'
+        message: 'Name, email, phone, business name and password are required'
       });
     }
 
@@ -48,14 +46,6 @@ exports.createSeller = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Password must be at least 6 characters long'
-      });
-    }
-
-    const promotorExists = await Promotor.findById(promotor);
-    if (!promotorExists) {
-      return res.status(404).json({
-        success: false,
-        message: 'Promotor not found'
       });
     }
 
@@ -99,7 +89,6 @@ exports.createSeller = async (req, res) => {
       panNumber: panNumber || null,
       address: address || {},
       bankDetails: bankDetails || {},
-      promotor,
       password: hashedPassword,
       approvalStatus,
       isActive,
@@ -111,7 +100,6 @@ exports.createSeller = async (req, res) => {
     await newSeller.save();
 
     const populatedSeller = await Seller.findById(newSeller._id)
-      .populate('promotor', 'name email phone')
       .select('-password -bankDetails.accountNumber -bankDetails.ifscCode');
 
     console.log(`Seller created by admin: ${newSeller._id}`);
@@ -222,7 +210,6 @@ exports.getAllSellers = async (req, res) => {
     sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
 
     const sellers = await Seller.find(filter)
-      .populate('promotor', 'name email phone')
       .populate('products', 'name price stockStatus')
       .sort(sort)
       .limit(limit * 1)
@@ -258,7 +245,6 @@ exports.getSellerById = async (req, res) => {
     const { sellerId } = req.params;
 
     const seller = await Seller.findById(sellerId)
-      .populate('promotor', 'name email phone')
       .populate('products', 'name price stockStatus isActive')
       .populate('approvedBy', 'name email');
 
@@ -314,7 +300,6 @@ exports.toggleSellerStatus = async (req, res) => {
     }
 
     const updatedSeller = await Seller.findById(sellerId)
-      .populate('promotor', 'name email phone')
       .populate('products', 'name price stockStatus isActive');
 
     res.status(200).json({
@@ -467,13 +452,12 @@ exports.updateSellerDetails = async (req, res) => {
     delete updateData.approvalStatus;
     delete updateData.approvedBy;
     delete updateData.approvedAt;
-    delete updateData.promotor;
 
     const seller = await Seller.findByIdAndUpdate(
       sellerId,
       { $set: updateData },
       { new: true, runValidators: true }
-    ).populate('promotor', 'name email phone');
+    );
 
     if (!seller) {
       return res.status(404).json({

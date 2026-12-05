@@ -24,9 +24,7 @@ router.post("/:orderId/scratch/:scratchIndex", auth, orderController.scratchCard
 router.get('/:orderId/invoice', orderController.downloadInvoice);
 router.get("/:orderId/payout-details", auth, orderController.getOrderPayoutDetails);
 router.post("/:orderId/seller-payout", auth, orderController.processSellerPayout);
-router.post("/:orderId/promotor-payout", auth, orderController.processPromotorPayout);
 router.get("/seller/:sellerId/payouts", auth, orderController.getSellerPayouts);
-router.get("/promotor/:promotorId/payouts", auth, orderController.getPromotorPayouts);
 router.get("/payouts/summary", auth, orderController.getPayoutSummary);
 router.get("/:orderId/tracking", auth, orderController.getOrderTracking);
 

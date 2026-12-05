@@ -104,10 +104,6 @@ const getOrderReport = async (req, res) => {
       sellerTDSDeduction: order.payout?.seller?.tdsDeduction || 0,
       sellerNetAmount: order.payout?.seller?.netAmount || 0,
       sellerPayoutStatus: order.payout?.seller?.payoutStatus || 'N/A',
-      promotorCommissionAmount: order.payout?.promotor?.commissionAmount || 0,
-      promotorCommissionType: order.payout?.promotor?.commissionType || 'N/A',
-      promotorCommissionRate: order.payout?.promotor?.commissionRate || 0,
-      promotorPayoutStatus: order.payout?.promotor?.payoutStatus || 'N/A',
       platformServiceFee: order.payout?.platform?.serviceFee || 0,
       platformGSTCollection: order.payout?.platform?.gstCollection || 0,
       refundAmount: order.refundAmount || 0,
@@ -121,7 +117,6 @@ const getOrderReport = async (req, res) => {
       totalOrders: totalCount,
       totalRevenue: allOrdersForSummary.reduce((sum, o) => sum + (o.finalAmount || 0), 0),
       totalPlatformFees: allOrdersForSummary.reduce((sum, o) => sum + (o.payout?.platform?.serviceFee || 0), 0),
-      totalPromotorCommission: allOrdersForSummary.reduce((sum, o) => sum + (o.payout?.promotor?.commissionAmount || 0), 0),
       totalSellerPayout: allOrdersForSummary.reduce((sum, o) => sum + (o.payout?.seller?.netAmount || 0), 0),
       ordersByStatus: allOrdersForSummary.reduce((acc, o) => {
         acc[o.status] = (acc[o.status] || 0) + 1;
@@ -134,14 +129,14 @@ const getOrderReport = async (req, res) => {
         'Order ID', 'Order Date', 'Status', 'Customer Name', 'Customer Email', 'Customer Phone',
         'Seller Name', 'Seller Email', 'Driver Name', 'Driver Phone', 'Items Count',
         'Items Subtotal', 'Handling Charge', 'Total GST', 'Total Order Value', 'Payment Method', 'Payment Status',
-        'Seller Net Amount', 'Promotor Commission', 'Platform Fee', 'Refund Amount', 'Refund Status'
+        'Seller Net Amount', 'Platform Fee', 'Refund Amount', 'Refund Status'
       ];
 
       const csvRows = reportData.map(order => [
         order.orderId, order.orderDate, order.status, order.customerName, order.customerEmail, order.customerPhone,
         order.sellerName, order.sellerEmail, order.driverName, order.driverPhone, order.itemsCount,
         order.subtotal, order.handlingCharge, order.totalGST, order.totalOrderValue, order.paymentMethod, order.paymentStatus,
-        order.sellerNetAmount, order.promotorCommissionAmount, order.platformServiceFee, order.refundAmount, order.refundStatus
+        order.sellerNetAmount, order.platformServiceFee, order.refundAmount, order.refundStatus
       ]);
 
       return sendReportCsv(res, 'orders', csvHeaders, csvRows);

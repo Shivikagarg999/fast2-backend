@@ -1,7 +1,6 @@
 const mongoose = require('mongoose');
 const Category = require('../../models/category');
 const Subcategory = require('../../models/subcategory');
-const Promotor = require('../../models/promotor');
 const Product = require('../../models/product');
 const Order = require('../../models/order');
 const Seller = require('../../models/seller');
@@ -179,35 +178,7 @@ const createProduct = async (req, res) => {
       });
     }
 
-    let promotorInfo = null;
-    if (productData.promotor) {
-      const promotor = await Promotor.findById(productData.promotor);
-      if (!promotor) {
-        return res.status(404).json({
-          success: false,
-          message: 'Promotor not found'
-        });
-      }
-
-      promotorInfo = {
-        id: promotor._id,
-        commissionRate: productData.commissionRate ? parseFloat(productData.commissionRate) : promotor.commissionRate || 5,
-        commissionType: productData.commissionType || promotor.commissionType || 'percentage'
-      };
-    } else {
-      promotorInfo = {
-        commissionRate: productData.commissionRate ? parseFloat(productData.commissionRate) : 5,
-        commissionType: productData.commissionType || 'percentage'
-      };
-    }
-
     const price = parseFloat(productData.price) || 0;
-    let commissionAmount = 0;
-    if (promotorInfo.commissionType === 'percentage') {
-      commissionAmount = (price * promotorInfo.commissionRate) / 100;
-    } else {
-      commissionAmount = promotorInfo.commissionRate;
-    }
 
     let warehouseInfo = null;
     if (productData.warehouseId) {
@@ -326,12 +297,6 @@ const createProduct = async (req, res) => {
       taxType: productData.taxType || foundCategory.taxType,
       unit: productData.unit || 'piece',
       unitValue: parseFloat(productData.unitValue) || 1,
-      promotor: promotorInfo.id ? {
-        id: promotorInfo.id,
-        commissionRate: promotorInfo.commissionRate,
-        commissionType: promotorInfo.commissionType,
-        commissionAmount: commissionAmount
-      } : undefined,
       warehouse: warehouseInfo,
       quantity: quantity,
       minOrderQuantity: parseInt(productData.minOrderQuantity) || 1,
@@ -367,14 +332,6 @@ const createProduct = async (req, res) => {
 
     const newProduct = new Product(newProductData);
     await newProduct.save();
-
-    if (promotorInfo.id) {
-      await Promotor.findByIdAndUpdate(
-        promotorInfo.id,
-        { $inc: { totalProductsAdded: 1 } },
-        { new: true }
-      );
-    }
 
     if (warehouseInfo) {
       await Warehouse.findByIdAndUpdate(
@@ -533,40 +490,6 @@ const updateProduct = async (req, res) => {
         });
       }
       sellerId = seller._id;
-    }
-
-    let promotorInfo = existingProduct.promotor || {};
-    if (req.body.promotor) {
-      const promotor = await Promotor.findById(req.body.promotor);
-      if (!promotor) {
-        return res.status(404).json({
-          success: false,
-          message: 'Promotor not found'
-        });
-      }
-
-      promotorInfo = {
-        id: promotor._id,
-        commissionRate: req.body.commissionRate ? parseFloat(req.body.commissionRate) : promotor.commissionRate || 5,
-        commissionType: req.body.commissionType || promotor.commissionType || 'percentage',
-        commissionAmount: req.body.commissionAmount ? parseFloat(req.body.commissionAmount) : existingProduct.promotor?.commissionAmount || 0
-      };
-    } else if (req.body.commissionRate || req.body.commissionType || req.body.commissionAmount) {
-      promotorInfo = {
-        ...promotorInfo,
-        commissionRate: req.body.commissionRate ? parseFloat(req.body.commissionRate) : promotorInfo.commissionRate,
-        commissionType: req.body.commissionType || promotorInfo.commissionType,
-        commissionAmount: req.body.commissionAmount ? parseFloat(req.body.commissionAmount) : promotorInfo.commissionAmount
-      };
-    }
-
-    if (req.body.price && promotorInfo.commissionRate && !req.body.commissionAmount) {
-      const price = parseFloat(req.body.price) || existingProduct.price;
-      if (promotorInfo.commissionType === 'percentage') {
-        promotorInfo.commissionAmount = (price * promotorInfo.commissionRate) / 100;
-      } else {
-        promotorInfo.commissionAmount = promotorInfo.commissionRate;
-      }
     }
 
     let warehouseInfo = existingProduct.warehouse || {};
@@ -765,12 +688,6 @@ const updateProduct = async (req, res) => {
       updatedAt: new Date()
     };
 
-    if (Object.keys(promotorInfo).length > 0) {
-      updateData.promotor = promotorInfo;
-    } else {
-      updateData.promotor = undefined;
-    }
-
     if (Object.keys(warehouseInfo).length > 0) {
       updateData.warehouse = warehouseInfo;
     } else {
@@ -783,7 +700,6 @@ const updateProduct = async (req, res) => {
       { new: true, runValidators: true }
     )
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
       .populate('seller');
 
     if (!updatedProduct) {
@@ -918,8 +834,7 @@ const getProducts = async (req, res) => {
 
     const products = await Product.find(filter)
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
-      .populate('warehouse.id')
+            .populate('warehouse.id')
       .sort(sort)
       .skip(skip)
       .limit(parseInt(limit));
@@ -996,8 +911,7 @@ const getProductsAdmin = async (req, res) => {
     const products = await Product.find(filter)
       .populate('category').populate('subcategory')
       .populate('seller', 'name businessName')
-      .populate('promotor.id')
-      .populate('warehouse.id')
+            .populate('warehouse.id')
       .sort(sort)
       .skip(skip)
       .limit(parseInt(limit));
@@ -1062,8 +976,7 @@ const getProductsByPincode = async (req, res) => {
 
     const products = await Product.find(filter)
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
-      .populate('warehouse.id')
+            .populate('warehouse.id')
       .skip(skip)
       .limit(parseInt(limit));
 
@@ -1595,8 +1508,7 @@ const getProductById = async (req, res) => {
 
     let product = await Product.findOne(query)
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
-      .select('-__v');
+            .select('-__v');
 
     if (!product && !isObjectId) {
       const firstSlugWord = id.split('-').find(Boolean);
@@ -1614,8 +1526,7 @@ const getProductById = async (req, res) => {
       if (matchedCandidate) {
         product = await Product.findById(matchedCandidate._id)
           .populate('category').populate('subcategory')
-          .populate('promotor.id')
-          .select('-__v');
+                    .select('-__v');
       }
     }
 
@@ -1639,7 +1550,7 @@ const getProductsByCategory = async (req, res) => {
     const { productFilter, serviceRadiusKm } = await getNearbyShopProductFilter(latitude, longitude);
     const products = await Product.find({ category: categoryId, isActive: true, ...productFilter })
       .populate('category').populate('subcategory')
-      .populate('promotor.id');
+      ;
 
     const discounts = await getActiveDiscounts();
     const productsWithDiscount = products.map(p => applyDiscountToProduct(p.toObject(), discounts));
@@ -1663,7 +1574,7 @@ const getProductsBySubcategory = async (req, res) => {
     const { productFilter, serviceRadiusKm } = await getNearbyShopProductFilter(latitude, longitude);
     const products = await Product.find({ subcategory: subcategoryId, isActive: true, ...productFilter })
       .populate('category').populate('subcategory')
-      .populate('promotor.id');
+      ;
 
     const discounts = await getActiveDiscounts();
     const productsWithDiscount = products.map(p => applyDiscountToProduct(p.toObject(), discounts));
@@ -1833,8 +1744,7 @@ const getProductsByWarehouse = async (req, res) => {
       isActive: true
     })
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
-      .populate('warehouse.id');
+            .populate('warehouse.id');
 
     res.json(products);
   } catch (error) {
@@ -1870,8 +1780,7 @@ const getProductsForPincode = async (req, res) => {
       isActive: true
     })
       .populate('category').populate('subcategory')
-      .populate('promotor.id')
-      .populate('warehouse.id');
+            .populate('warehouse.id');
 
     const discounts = await getActiveDiscounts();
     const productsWithDiscount = products.map(p => applyDiscountToProduct(p.toObject(), discounts));
@@ -1952,7 +1861,7 @@ const toggleProductActiveStatus = async (req, res) => {
         ...(activating && product.quantity > 0 ? { stockStatus: 'in-stock' } : {})
       },
       { new: true, runValidators: true }
-    ).populate('category').populate('subcategory').populate('promotor.id').populate('warehouse.id');
+    ).populate('category').populate('subcategory').populate('warehouse.id');
 
     res.json({
       success: true,
@@ -2022,9 +1931,6 @@ const downloadProductsByStatusCSV = async (req, res) => {
       'HSN Code',
       'GST Percent',
       'Tax Type',
-      'Promotor ID',
-      'Commission Rate',
-      'Commission Type',
       'Estimated Delivery Time',
       'Delivery Charges',
       'Free Delivery Threshold',
@@ -2057,9 +1963,6 @@ const downloadProductsByStatusCSV = async (req, res) => {
       product.hsnCode || 'N/A',
       product.gstPercent || 0,
       product.taxType || 'inclusive',
-      product.promotor?.id || 'N/A',
-      product.promotor?.commissionRate || 0,
-      product.promotor?.commissionType || 'percentage',
       product.delivery?.estimatedDeliveryTime || 'N/A',
       product.delivery?.deliveryCharges || 0,
       product.delivery?.freeDeliveryThreshold || 0,
@@ -2100,10 +2003,6 @@ const downloadProductUploadTemplate = async (req, res) => {
       'Tax Type',
       'Unit',
       'Unit Value',
-      'Promotor ID',
-      'Promotor Commission Rate',
-      'Promotor Commission Type',
-      'Promotor Commission Amount',
       'Quantity',
       'Stock Status',
       'Active Status',
@@ -2301,10 +2200,6 @@ const uploadProductsCSV = async (req, res) => {
       'Tax Type',
       'Unit',
       'Unit Value',
-      'Promotor ID',
-      'Promotor Commission Rate',
-      'Promotor Commission Type',
-      'Promotor Commission Amount',
       'Quantity',
       'Stock Status',
       'Active Status',
@@ -2439,30 +2334,11 @@ const uploadProductsCSV = async (req, res) => {
             name: { $regex: sellerName, $options: 'i' } 
           });
           if (!seller) {
-            let defaultPromotor = await Promotor.findOne({ email: 'default@promotor.com' });
-            if (!defaultPromotor) {
-              defaultPromotor = await Promotor.create({
-                name: 'Default Promotor',
-                email: 'default@promotor.com',
-                phone: '0000000000',
-                address: {
-                  city: 'Default City',
-                  street: 'Default Street',
-                  state: 'Default State',
-                  pincode: '000000',
-                  coordinates: { lat: 0, lng: 0 }
-                },
-                commissionRate: 5,
-                password: 'default123'
-              });
-            }
-            
             seller = await Seller.create({
               name: sellerName,
               email: sellerName.toLowerCase().replace(/\s+/g, '.') + '@example.com',
               phone: '0000000000',
               businessName: `${sellerName} Business`,
-              promotor: defaultPromotor._id,
               password: 'default123',
               approvalStatus: 'approved'
             });
@@ -2477,24 +2353,6 @@ const uploadProductsCSV = async (req, res) => {
             name: { $regex: warehouseName, $options: 'i' } 
           });
           if (!warehouse) {
-            let defaultPromotor = await Promotor.findOne({ email: 'default@promotor.com' });
-            if (!defaultPromotor) {
-              defaultPromotor = await Promotor.create({
-                name: 'Default Promotor',
-                email: 'default@promotor.com',
-                phone: '0000000000',
-                address: {
-                  city: 'Default City',
-                  street: 'Default Street',
-                  state: 'Default State',
-                  pincode: '000000',
-                  coordinates: { lat: 0, lng: 0 }
-                },
-                commissionRate: 5,
-                password: 'default123'
-              });
-            }
-            
             warehouse = await Warehouse.create({
               name: warehouseName,
               code: warehouseName.toUpperCase().replace(/\s+/g, '_'),
@@ -2505,7 +2363,6 @@ const uploadProductsCSV = async (req, res) => {
                 pincode: '000000',
                 coordinates: { lng: 0, lat: 0 }
               },
-              promotor: defaultPromotor._id,
               isActive: true,
               capacity: 10000,
               currentStock: 0
@@ -2516,28 +2373,6 @@ const uploadProductsCSV = async (req, res) => {
             code: warehouse.code,
             storageType: values[getHeaderIndex('Storage Type')] || 'ambient'
           };
-        }
-
-        // Handle Promotor Information
-        const promotorId = values[getHeaderIndex('Promotor ID')]?.trim();
-        const promotorCommRate = parseFloat(values[getHeaderIndex('Promotor Commission Rate')]) || 0;
-        const promotorCommType = values[getHeaderIndex('Promotor Commission Type')] || 'percentage';
-        const promotorCommAmount = parseFloat(values[getHeaderIndex('Promotor Commission Amount')]) || 0;
-
-        if (promotorId || promotorCommRate || promotorCommAmount) {
-          productData.promotor = {
-            id: promotorId && mongoose.Types.ObjectId.isValid(promotorId) ? promotorId : undefined,
-            commissionRate: promotorCommRate,
-            commissionType: promotorCommType,
-            commissionAmount: promotorCommAmount
-          };
-          if (!productData.promotor.commissionAmount && productData.promotor.commissionRate) {
-            if (productData.promotor.commissionType === 'percentage') {
-              productData.promotor.commissionAmount = (productData.price * productData.promotor.commissionRate) / 100;
-            } else {
-              productData.promotor.commissionAmount = productData.promotor.commissionRate;
-            }
-          }
         }
 
         results.push(productData);

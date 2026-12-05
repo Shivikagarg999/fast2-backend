@@ -2,7 +2,6 @@ const Order = require('../../models/order');
 const Product = require('../../models/product');
 const User = require('../../models/user');
 const Seller = require('../../models/seller');
-const Promotor = require('../../models/promotor');
 const Payout = require('../../models/payout');
 const Coupon = require('../../models/coupon');
 const OnlinePaymentIntent = require('../../models/onlinePaymentIntent');
@@ -326,7 +325,6 @@ exports.createOrder = async (req, res) => {
     })
       .populate('seller')
       .populate('shop')
-      .populate('promotor.id')
       .populate('category')
       .session(session);
 
@@ -1947,18 +1945,11 @@ exports.getOrderPayoutDetails = async (req, res) => {
       .populate('user', 'name email phone')
       .populate({
         path: 'items.product',
-        populate: [
-          {
-            path: 'promotor.id',
-            model: 'Promotor',
-            select: 'name email phone commissionRate commissionType'
-          },
-          {
-            path: 'seller',
-            model: 'Seller',
-            select: 'name businessName gstNumber'
-          }
-        ]
+        populate: {
+          path: 'seller',
+          model: 'Seller',
+          select: 'name businessName gstNumber'
+        }
       });
 
     if (!order) {
@@ -1972,7 +1963,6 @@ exports.getOrderPayoutDetails = async (req, res) => {
     let totalTaxableValue = 0;
     let totalGST = 0;
     let totalPlatformFee = 0;
-    let totalPromotorCommission = 0;
     let totalSellerPayout = 0;
 
     for (const item of order.items) {
@@ -1993,21 +1983,11 @@ exports.getOrderPayoutDetails = async (req, res) => {
       const platformFeeRate = 10;
       const platformFee = (taxableValue * platformFeeRate) / 100;
 
-      let promotorCommission = 0;
-      if (product.promotor && product.promotor.id) {
-        if (product.promotor.commissionType === 'percentage') {
-          promotorCommission = (taxableValue * product.promotor.commissionRate) / 100;
-        } else {
-          promotorCommission = product.promotor.commissionAmount;
-        }
-      }
-
-      const sellerPayable = taxableValue - platformFee - promotorCommission;
+      const sellerPayable = taxableValue - platformFee;
 
       totalTaxableValue += taxableValue;
       totalGST += gstAmount;
       totalPlatformFee += platformFee;
-      totalPromotorCommission += promotorCommission;
       totalSellerPayout += sellerPayable;
 
       itemPayouts.push({
@@ -2021,11 +2001,6 @@ exports.getOrderPayoutDetails = async (req, res) => {
         platformFee: {
           amount: platformFee,
           rate: `${platformFeeRate}%`
-        },
-        promotorCommission: {
-          amount: promotorCommission,
-          rate: product.promotor?.commissionRate ? `${product.promotor.commissionRate}%` : 'Fixed',
-          promotorName: product.promotor?.id?.name || 'N/A'
         },
         sellerPayable
       });
@@ -2046,11 +2021,6 @@ exports.getOrderPayoutDetails = async (req, res) => {
           paidAt: order.payout?.seller?.paidAt
         }
       },
-      promotor: {
-        commissionAmount: totalPromotorCommission,
-        status: order.payout?.promotor?.payoutStatus || 'pending',
-        paidAt: order.payout?.promotor?.paidAt
-      },
       platform: {
         serviceFee: totalPlatformFee,
         gstCollection: totalGST
@@ -2061,7 +2031,6 @@ exports.getOrderPayoutDetails = async (req, res) => {
         totalTaxableValue,
         totalGST,
         totalPlatformFee,
-        totalPromotorCommission,
         totalSellerPayout,
         finalCustomerPayment: order.finalAmount
       }
@@ -2153,85 +2122,7 @@ exports.processSellerPayout = async (req, res) => {
 };
 
 exports.processPromotorPayout = async (req, res) => {
-  try {
-    const { orderId } = req.params;
-    const { paymentMethod, transactionId, notes } = req.body;
-
-    const order = await Order.findById(orderId)
-      .populate({
-        path: 'items.product',
-        populate: {
-          path: 'promotor.id',
-          model: 'Promotor'
-        }
-      });
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        error: "Order not found"
-      });
-    }
-
-    if (order.payout.promotor.payoutStatus === 'paid') {
-      return res.status(400).json({
-        success: false,
-        error: "Promotor payout already processed"
-      });
-    }
-
-    const promotorIds = [];
-    order.items.forEach(item => {
-      if (item.product.promotor && item.product.promotor.id) {
-        promotorIds.push(item.product.promotor.id._id);
-      }
-    });
-
-    const uniquePromotorIds = [...new Set(promotorIds)];
-
-    for (const promotorId of uniquePromotorIds) {
-      await Promotor.findByIdAndUpdate(promotorId, {
-        $inc: { totalCommissionEarned: order.payout.promotor.commissionAmount }
-      });
-    }
-
-    order.payout.promotor.payoutStatus = 'paid';
-    order.payout.promotor.paidAt = new Date();
-    await order.save();
-
-    const payoutRecord = new Payout({
-      order: orderId,
-      promotor: uniquePromotorIds[0],
-      amount: order.payout.promotor.commissionAmount,
-      type: 'promotor',
-      paymentMethod,
-      transactionId,
-      status: 'completed',
-      notes
-    });
-
-    await payoutRecord.save();
-
-    res.status(200).json({
-      success: true,
-      message: "Promotor payout processed successfully",
-      data: {
-        orderId: order.orderId,
-        promotors: uniquePromotorIds,
-        commissionAmount: order.payout.promotor.commissionAmount,
-        paymentMethod,
-        transactionId,
-        paidAt: order.payout.promotor.paidAt
-      }
-    });
-
-  } catch (error) {
-    console.error('Process promotor payout error:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to process promotor payout'
-    });
-  }
+  return res.status(410).json({ success: false, error: 'Promotor payouts have been removed' });
 };
 
 exports.getSellerPayouts = async (req, res) => {
@@ -2293,58 +2184,7 @@ exports.getSellerPayouts = async (req, res) => {
 };
 
 exports.getPromotorPayouts = async (req, res) => {
-  try {
-    const { promotorId } = req.params;
-    const { startDate, endDate, status, page = 1, limit = 10 } = req.query;
-
-    const orders = await Order.find({
-      'items.product': {
-        $in: await Product.find({ 'promotor.id': promotorId }).distinct('_id')
-      }
-    })
-      .populate('user', 'name email')
-      .populate('seller', 'businessName')
-      .sort({ createdAt: -1 })
-      .limit(limit * 1)
-      .skip((page - 1) * limit);
-
-    const filteredOrders = orders.filter(order => {
-      return order.items.some(item =>
-        item.product &&
-        item.product.promotor &&
-        item.product.promotor.id &&
-        item.product.promotor.id.toString() === promotorId
-      );
-    });
-
-    const total = filteredOrders.length;
-
-    let totalCommission = 0;
-    filteredOrders.forEach(order => {
-      totalCommission += order.payout.promotor.commissionAmount;
-    });
-
-    res.status(200).json({
-      success: true,
-      data: filteredOrders,
-      summary: {
-        totalCommission,
-        totalOrders: total
-      },
-      pagination: {
-        currentPage: parseInt(page),
-        totalPages: Math.ceil(total / limit),
-        totalOrders: total
-      }
-    });
-
-  } catch (error) {
-    console.error('Get promotor payouts error:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch promotor payouts'
-    });
-  }
+  return res.status(410).json({ success: false, error: 'Promotor payouts have been removed' });
 };
 
 exports.getPayoutSummary = async (req, res) => {
@@ -2368,18 +2208,12 @@ exports.getPayoutSummary = async (req, res) => {
         $group: {
           _id: null,
           totalSellerPayout: { $sum: '$payout.seller.netAmount' },
-          totalPromotorPayout: { $sum: '$payout.promotor.commissionAmount' },
           totalPlatformFee: { $sum: '$payout.platform.serviceFee' },
           totalGSTCollection: { $sum: '$payout.platform.gstCollection' },
           totalOrders: { $sum: 1 },
           pendingSellerPayouts: {
             $sum: {
               $cond: [{ $eq: ['$payout.seller.payoutStatus', 'pending'] }, '$payout.seller.netAmount', 0]
-            }
-          },
-          pendingPromotorPayouts: {
-            $sum: {
-              $cond: [{ $eq: ['$payout.promotor.payoutStatus', 'pending'] }, '$payout.promotor.commissionAmount', 0]
             }
           }
         }
@@ -2399,33 +2233,17 @@ exports.getPayoutSummary = async (req, res) => {
       }
     ]);
 
-    const promotorPayoutStats = await Order.aggregate([
-      {
-        $match: matchStage
-      },
-      {
-        $group: {
-          _id: '$payout.promotor.payoutStatus',
-          totalAmount: { $sum: '$payout.promotor.commissionAmount' },
-          count: { $sum: 1 }
-        }
-      }
-    ]);
-
     res.status(200).json({
       success: true,
       data: {
         summary: summary[0] || {
           totalSellerPayout: 0,
-          totalPromotorPayout: 0,
           totalPlatformFee: 0,
           totalGSTCollection: 0,
           totalOrders: 0,
-          pendingSellerPayouts: 0,
-          pendingPromotorPayouts: 0
+          pendingSellerPayouts: 0
         },
-        sellerPayoutStats,
-        promotorPayoutStats
+        sellerPayoutStats
       }
     });
 

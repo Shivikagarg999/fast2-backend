@@ -28,7 +28,6 @@ const getSellerReport = async (req, res) => {
     const totalCount = await Seller.countDocuments(filter);
 
     const sellerQuery = Seller.find(filter)
-      .populate("promotor", "name email phone commissionRate commissionType")
       .populate("shop", "name address")
       .sort({ createdAt: -1 });
 
@@ -81,10 +80,6 @@ const getSellerReport = async (req, res) => {
         bankAccountNumber: seller.bankDetails?.accountNumber ? `****${seller.bankDetails.accountNumber.slice(-4)}` : 'N/A',
         bankIFSC: seller.bankDetails?.ifscCode || 'N/A',
         bankName: seller.bankDetails?.bankName || 'N/A',
-        promotorName: seller.promotor?.name || 'N/A',
-        promotorEmail: seller.promotor?.email || 'N/A',
-        promotorPhone: seller.promotor?.phone || 'N/A',
-        promotorCommissionRate: seller.promotor?.commissionRate || 0,
         totalSales,
         totalOrders,
         completedOrders,
@@ -126,14 +121,14 @@ const getSellerReport = async (req, res) => {
     if (isCsvExport || format === 'csv') {
       const csvHeaders = [
         'Seller Name', 'Business Name', 'Email', 'Phone', 'GST Number', 'PAN Number',
-        'Promotor Name', 'Total Sales', 'Total Orders', 'Completed Orders',
+        'Total Sales', 'Total Orders', 'Completed Orders',
         'Cancelled Orders', 'Order Completion Rate (%)', 'Total Payout Received',
         'Total Products', 'Active Products', 'Out of Stock Products', 'Approval Status', 'Rating'
       ];
 
       const csvRows = reportData.map(seller => [
         seller.name, seller.businessName, seller.email, seller.phone,
-        seller.gstNumber, seller.panNumber, seller.promotorName,
+        seller.gstNumber, seller.panNumber,
         seller.totalSales, seller.totalOrders, seller.completedOrders,
         seller.cancelledOrders, seller.orderCompletionRate, seller.totalPayoutReceived,
         seller.totalProducts, seller.activeProducts, seller.outOfStockProducts,

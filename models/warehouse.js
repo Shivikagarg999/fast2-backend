@@ -8,12 +8,6 @@ const warehouseSchema = new mongoose.Schema(
     warehouseManager: { type: String },
     contact: { type: String },
 
-    promotor: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "Promotor",
-      required: true,
-    },
-
     location: {
       address: String,
       city: { type: String, required: true },

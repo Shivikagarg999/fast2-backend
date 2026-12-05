@@ -25,10 +25,6 @@ const sellerSchema = new mongoose.Schema(
       ifscCode: String,
       bankName: String,
     },
-    promotor: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "Promotor",
-    },
     password: {
       type: String,
       required: true,

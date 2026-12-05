@@ -39,7 +39,7 @@ const login = async (req, res) => {
     const warehouse = await Warehouse.findOne({
       name: { $regex: `^${escapeRegex(name.trim())}$`, $options: "i" },
       code: String(code).trim(),
-    }).populate("promotor", "name email phone");
+    });
 
     if (!warehouse) {
       return res.status(401).json({ success: false, message: "Invalid warehouse name or code" });
@@ -65,7 +65,6 @@ const login = async (req, res) => {
         capacity: warehouse.capacity,
         currentStock: warehouse.currentStock,
         isActive: warehouse.isActive,
-        promotor: warehouse.promotor,
       },
     });
   } catch (error) {
@@ -77,7 +76,6 @@ const login = async (req, res) => {
 const getProfile = async (req, res) => {
   try {
     const warehouse = await Warehouse.findById(req.warehouse._id)
-      .populate("promotor", "name email phone")
       .populate("sellers", "name email phone businessName approvalStatus isActive")
       .populate("products", "name price stockStatus images");
 
