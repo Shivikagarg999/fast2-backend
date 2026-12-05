@@ -1616,8 +1616,10 @@ exports.cashfreeWebhook = async (req, res) => {
       return res.status(400).json({ error: 'Invalid webhook signature' });
     }
 
-    const eventType = webhookEvent.object?.type;
-    const data = webhookEvent.object?.data || {};
+    // Cashfree SDK v6 returns the parsed webhook body directly;
+    // type and data are top-level, not nested under .object
+    const eventType = webhookEvent.type ?? webhookEvent.object?.type;
+    const data = webhookEvent.data ?? webhookEvent.object?.data ?? {};
 
     console.log(`Cashfree webhook received: ${eventType}`);
 
