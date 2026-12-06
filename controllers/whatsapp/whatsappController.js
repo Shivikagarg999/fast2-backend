@@ -778,8 +778,29 @@ const createOrderForWhatsapp = async (whatsappOrder, { paymentMethod, paymentSta
 // Turns a paid WhatsApp cart into a real Order, same as any other checkout.
 exports.handleWhatsappPaymentLinkPaid = async (paymentLinkEntity, paymentEntity) => {
   try {
-    const whatsappOrder = await WhatsappOrder.findOne({ razorpayPaymentLinkId: paymentLinkEntity.id });
-    if (!whatsappOrder || whatsappOrder.status === "paid") return;
+    const linkId = paymentLinkEntity?.id;
+    // The link's notes carry our own WhatsappOrder id (set at creation) — a
+    // reliable fallback if the stored razorpayPaymentLinkId ever fails to match
+    // (e.g. the id was never saved, or Meta/Razorpay changed the entity shape).
+    const noteWhatsappOrderId = paymentLinkEntity?.notes?.whatsappOrderId;
+
+    let whatsappOrder = linkId
+      ? await WhatsappOrder.findOne({ razorpayPaymentLinkId: linkId })
+      : null;
+    if (!whatsappOrder && noteWhatsappOrderId) {
+      whatsappOrder = await WhatsappOrder.findById(noteWhatsappOrderId);
+    }
+
+    if (!whatsappOrder) {
+      console.warn(`[WA payment_link.paid] No WhatsappOrder matched (linkId=${linkId}, notesId=${noteWhatsappOrderId})`);
+      return;
+    }
+    // Already turned into a real Order by an earlier webhook delivery — Razorpay
+    // retries, so just acknowledge instead of creating a duplicate.
+    if (whatsappOrder.status === "paid" && whatsappOrder.order) {
+      console.log(`[WA payment_link.paid] Order already created for WhatsappOrder ${whatsappOrder._id}`);
+      return;
+    }
 
     const order = await createOrderForWhatsapp(whatsappOrder, {
       paymentMethod: "online",
@@ -791,10 +812,12 @@ exports.handleWhatsappPaymentLinkPaid = async (paymentLinkEntity, paymentEntity)
     whatsappOrder.order = order._id;
     await whatsappOrder.save();
 
+    console.log(`[WA payment_link.paid] Created Order ${order.orderId} from WhatsappOrder ${whatsappOrder._id}`);
+
     await whatsappService.sendText(whatsappOrder.whatsappPhone, buildOrderConfirmedMessage(order, "Paid"));
     await whatsappService.sendText(whatsappOrder.whatsappPhone, await buildFullBill(whatsappOrder));
   } catch (error) {
-    console.error("handleWhatsappPaymentLinkPaid error:", error.message);
+    console.error("handleWhatsappPaymentLinkPaid error:", error.stack || error.message);
   }
 };
 
