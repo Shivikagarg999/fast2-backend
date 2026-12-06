@@ -36,6 +36,7 @@
     "backfill:subcategory-slugs": "node scripts/backfillSubcategorySlugs.js",
     "backfill:default-subcategories": "node scripts/backfillDefaultSubcategories.js",
     "backfill:shop-location": "node scripts/backfillShopLocationByPincode.js",
+    "create:test-product": "node scripts/createTestProduct.js",
     "test:nearby-products": "node scripts/testNearbyProducts.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
