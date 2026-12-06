@@ -37,6 +37,7 @@
     "backfill:default-subcategories": "node scripts/backfillDefaultSubcategories.js",
     "backfill:shop-location": "node scripts/backfillShopLocationByPincode.js",
     "create:test-product": "node scripts/createTestProduct.js",
+    "reconcile:whatsapp-orders": "node scripts/reconcileWhatsappOrders.js",
     "test:nearby-products": "node scripts/testNearbyProducts.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
