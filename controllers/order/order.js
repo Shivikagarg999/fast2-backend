@@ -1129,6 +1129,30 @@ exports.verifyRazorpayPayment = async (req, res) => {
     await session.abortTransaction();
     session.endSession();
     console.error('Payment verification error:', error);
+
+    // WriteConflict means the webhook already created the order — look it up and return success
+    if (error.codeName === 'WriteConflict' || error.code === 112) {
+      try {
+        const existingIntent = await OnlinePaymentIntent.findOne({
+          gateway: "razorpay",
+          gatewayOrderId: req.body.razorpay_order_id,
+          user: req.user._id
+        });
+        if (existingIntent?.placedOrder) {
+          const existingOrder = await Order.findById(existingIntent.placedOrder);
+          if (existingOrder) {
+            return res.status(200).json({
+              success: true,
+              message: "Payment verified successfully",
+              orderId: existingOrder.orderId,
+              paymentStatus: existingOrder.paymentStatus,
+              orderPlaced: true
+            });
+          }
+        }
+      } catch (_) { /* fall through to generic error */ }
+    }
+
     res.status(500).json({
       success: false,
       error: 'Failed to verify payment'
@@ -1513,11 +1537,21 @@ exports.confirmCashfreePayment = async (req, res) => {
     const gatewayOrderId = cashfreeOrderId || orderId;
 
     let order = null;
-    const intent = await OnlinePaymentIntent.findOne({
+    // Look up intent by order_id first, then fall back to payment_session_id
+    // (some client implementations pass payment_session_id instead of order_id)
+    let intent = await OnlinePaymentIntent.findOne({
       gateway: "cashfree",
       gatewayOrderId,
       user: req.user._id
     }).session(session);
+
+    if (!intent) {
+      intent = await OnlinePaymentIntent.findOne({
+        gateway: "cashfree",
+        gatewayPaymentSessionId: gatewayOrderId,
+        user: req.user._id
+      }).session(session);
+    }
 
     if (!intent) {
       order = await Order.findOne({ orderId }).session(session);
@@ -1596,6 +1630,33 @@ exports.confirmCashfreePayment = async (req, res) => {
     await session.abortTransaction();
     session.endSession();
     console.error('Cashfree payment confirmation error:', error.response?.data || error.message);
+
+    // WriteConflict means the webhook already created the order — look it up and return success
+    if (error.codeName === 'WriteConflict' || error.code === 112) {
+      try {
+        const { orderId, cashfreeOrderId } = req.body;
+        const gatewayOrderId = cashfreeOrderId || orderId;
+        const existingIntent = await OnlinePaymentIntent.findOne({
+          gateway: "cashfree",
+          $or: [{ gatewayOrderId }, { gatewayPaymentSessionId: gatewayOrderId }],
+          user: req.user._id
+        });
+        if (existingIntent?.placedOrder) {
+          const existingOrder = await Order.findById(existingIntent.placedOrder);
+          if (existingOrder) {
+            return res.status(200).json({
+              success: true,
+              message: "Payment status fetched successfully",
+              orderId: existingOrder.orderId,
+              paymentStatus: existingOrder.paymentStatus,
+              orderPlaced: true,
+              cashfreeOrderStatus: "PAID"
+            });
+          }
+        }
+      } catch (_) { /* fall through to generic error */ }
+    }
+
     res.status(500).json({
       success: false,
       error: 'Failed to confirm Cashfree payment'
