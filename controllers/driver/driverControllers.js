@@ -3,6 +3,7 @@ const Order = require("../../models/order");
 const Driver = require("../../models/driver");
 const DriverEarning = require('../../models/driverEarnings');
 const { sendTemplatedNotification } = require("../../services/notificationService");
+const { notifyWhatsappOrderStatus } = require("../../services/whatsappOrderNotifier");
 const { notifyOrderTaken } = require("../../services/driverNotificationService");
 const { emitOrderTaken, serverLog, getIo } = require("../../socketManager");
 const { formatOrderAmounts, formatOrdersAmounts } = require("../../utils/orderAmounts");
@@ -187,6 +188,8 @@ exports.acceptOrder = async (req, res) => {
     driver.workInfo.availability = "on-delivery";
     await driver.save();
 
+    notifyWhatsappOrderStatus(order, "accepted");
+
     serverLog(`Driver ${driver._id} accepted order ${order.orderId}`, 'success');
 
     // FCM: notify other drivers (works when app is backgrounded/killed)
@@ -278,6 +281,8 @@ exports.markOrderPickedUp = async (req, res) => {
 
     order.status = "picked-up";
     await order.save();
+
+    notifyWhatsappOrderStatus(order, "picked-up");
 
     res.status(200).json({
       success: true,
@@ -426,6 +431,8 @@ exports.markOrderDelivered = async (req, res) => {
     order.paymentStatus = "paid";
     order.deliveredAt = new Date();
     await order.save();
+
+    notifyWhatsappOrderStatus(order, "delivered");
 
     if (order.user) {
       await sendTemplatedNotification(

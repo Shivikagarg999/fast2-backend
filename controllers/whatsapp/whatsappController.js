@@ -207,6 +207,10 @@ const buildOrderConfirmedMessage = (order, paymentLabel) => {
     `- 💰 Amount: ₹${order.finalAmount}\n` +
     `- 💳 Payment: ${paymentLabel}\n` +
     `- ✅ Status: Confirmed\n\n` +
+    (order.secretCode
+      ? `🔐 *Delivery Code: ${order.secretCode}*\n` +
+        `Share this code with our delivery partner at the door to confirm delivery. 🚪\n\n`
+      : ``) +
     `🛒 Your order is being prepared with care.\n\n` +
     `🚀 *Delivery: 20–45 Minutes*\n\n` +
     `💡 *Save More!* Schedule your next delivery in advance through the *GMKart* App. 📅\n\n` +

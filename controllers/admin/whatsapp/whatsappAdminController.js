@@ -4,10 +4,17 @@ const WhatsappOrder = require("../../../models/whatsappOrder");
 const whatsappService = require("../../../services/whatsappService");
 
 // @desc    List all WhatsApp conversations, most recently active first.
+//          Optional filters: ?tag=followup (by classification label),
+//          ?saved=true (only numbers an admin explicitly saved).
 // @route   GET /api/admin/whatsapp/conversations
 exports.getConversations = async (req, res) => {
   try {
-    const conversations = await WhatsappConversation.find({})
+    const { tag, saved } = req.query;
+    const filter = {};
+    if (tag && tag !== "all") filter.tags = tag.trim().toLowerCase();
+    if (saved === "true") filter.isSaved = true;
+
+    const conversations = await WhatsappConversation.find(filter)
       .sort({ lastMessageAt: -1 })
       .limit(200)
       .lean();
@@ -15,6 +22,94 @@ exports.getConversations = async (req, res) => {
   } catch (error) {
     console.error("Get WhatsApp conversations error:", error.message);
     return res.status(500).json({ success: false, message: "Failed to load conversations" });
+  }
+};
+
+// Normalizes an incoming tag list: trims, lowercases, drops blanks/overlong
+// entries, and de-duplicates. Caps the count so one record can't balloon.
+const normalizeTags = (tags) => {
+  if (!Array.isArray(tags)) return null;
+  const cleaned = tags
+    .filter((t) => typeof t === "string")
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t && t.length <= 30);
+  return [...new Set(cleaned)].slice(0, 20);
+};
+
+// @desc    Save/update classification details for a customer: display name,
+//          tags (e.g. "ordered", "followup"), a private note, and whether the
+//          number is "saved". Any subset of fields may be sent.
+// @route   PUT /api/admin/whatsapp/conversations/:phone/details
+exports.updateConversationDetails = async (req, res) => {
+  try {
+    const { phone } = req.params;
+    const { customerName, tags, adminNotes, isSaved } = req.body;
+
+    const update = {};
+    if (customerName !== undefined) update.customerName = String(customerName).trim();
+    if (adminNotes !== undefined) update.adminNotes = String(adminNotes).trim();
+    if (isSaved !== undefined) update.isSaved = !!isSaved;
+    if (tags !== undefined) {
+      const normalized = normalizeTags(tags);
+      if (normalized === null) {
+        return res.status(400).json({ success: false, message: "tags must be an array of strings" });
+      }
+      update.tags = normalized;
+    }
+
+    if (Object.keys(update).length === 0) {
+      return res.status(400).json({ success: false, message: "Nothing to update" });
+    }
+
+    const conversation = await WhatsappConversation.findOneAndUpdate(
+      { phone },
+      { $set: update },
+      { new: true }
+    );
+    if (!conversation) {
+      return res.status(404).json({ success: false, message: "Conversation not found" });
+    }
+
+    return res.status(200).json({ success: true, data: conversation });
+  } catch (error) {
+    console.error("Update WhatsApp conversation details error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to update conversation" });
+  }
+};
+
+// @desc    Add or remove a single tag without resending the whole list — handy
+//          for quick "mark as ordered / followup" buttons in the inbox.
+// @route   PUT /api/admin/whatsapp/conversations/:phone/tag
+exports.toggleConversationTag = async (req, res) => {
+  try {
+    const { phone } = req.params;
+    const { tag, action } = req.body; // action: "add" | "remove"
+
+    const normalized = typeof tag === "string" ? tag.trim().toLowerCase() : "";
+    if (!normalized || normalized.length > 30) {
+      return res.status(400).json({ success: false, message: "A valid tag (1–30 chars) is required" });
+    }
+    if (!["add", "remove"].includes(action)) {
+      return res.status(400).json({ success: false, message: "action must be 'add' or 'remove'" });
+    }
+
+    const mutation = action === "add"
+      ? { $addToSet: { tags: normalized } }
+      : { $pull: { tags: normalized } };
+
+    const conversation = await WhatsappConversation.findOneAndUpdate(
+      { phone },
+      mutation,
+      { new: true }
+    );
+    if (!conversation) {
+      return res.status(404).json({ success: false, message: "Conversation not found" });
+    }
+
+    return res.status(200).json({ success: true, data: conversation });
+  } catch (error) {
+    console.error("Toggle WhatsApp conversation tag error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to update tag" });
   }
 };
 
@@ -185,13 +280,34 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 //          Free text only reaches customers inside their 24-hour window
 //          (recent WhatsApp contact) — anyone else needs a template, or
 //          their send fails silently on Meta's side.
+//
+//          Recipients can be given directly as `phones`, and/or resolved from
+//          classification filters so an admin can message a whole segment in
+//          one call: `tags` (any-match), `saved: true`. All sources are merged
+//          and de-duplicated.
 // @route   POST /api/admin/whatsapp/bulk-send
 exports.bulkSend = async (req, res) => {
   try {
-    const { phones, mode, body, templateName, templateLanguage, bodyParams } = req.body;
+    const { phones, mode, body, templateName, templateLanguage, bodyParams, tags, saved } = req.body;
 
-    if (!Array.isArray(phones) || !phones.length) {
-      return res.status(400).json({ success: false, message: "At least one recipient is required" });
+    // Build the recipient set: explicit phones + anyone matching the filters.
+    const recipientSet = new Set(
+      Array.isArray(phones) ? phones.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim()) : []
+    );
+
+    const segmentFilter = {};
+    const normalizedTags = normalizeTags(tags);
+    if (normalizedTags && normalizedTags.length) segmentFilter.tags = { $in: normalizedTags };
+    if (saved === true) segmentFilter.isSaved = true;
+
+    if (Object.keys(segmentFilter).length) {
+      const matched = await WhatsappConversation.find(segmentFilter).select("phone").lean();
+      matched.forEach((c) => c.phone && recipientSet.add(c.phone));
+    }
+
+    const recipients = [...recipientSet];
+    if (!recipients.length) {
+      return res.status(400).json({ success: false, message: "At least one recipient is required (phones, tags, or saved)" });
     }
     if (mode === "text" && !body?.trim()) {
       return res.status(400).json({ success: false, message: "Message body is required" });
@@ -201,7 +317,7 @@ exports.bulkSend = async (req, res) => {
     }
 
     const results = [];
-    for (const phone of phones) {
+    for (const phone of recipients) {
       try {
         const sendResult = mode === "template"
           ? await whatsappService.sendTemplate(phone, templateName, templateLanguage, Array.isArray(bodyParams) ? bodyParams : [])
@@ -217,7 +333,7 @@ exports.bulkSend = async (req, res) => {
     const sent = results.filter((r) => r.success).length;
     return res.status(200).json({
       success: true,
-      message: `Sent to ${sent}/${phones.length} recipients`,
+      message: `Sent to ${sent}/${recipients.length} recipients`,
       data: results
     });
   } catch (error) {

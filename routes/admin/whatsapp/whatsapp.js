@@ -10,7 +10,9 @@ const {
   createTemplate,
   sendTemplateMessage,
   bulkSend,
-  getWhatsappOrders
+  getWhatsappOrders,
+  updateConversationDetails,
+  toggleConversationTag
 } = require('../../../controllers/admin/whatsapp/whatsappAdminController');
 
 router.get('/orders', adminAuth, getWhatsappOrders);
@@ -22,5 +24,7 @@ router.get('/conversations/:phone/messages', adminAuth, getMessages);
 router.post('/conversations/:phone/send', adminAuth, sendMessage);
 router.post('/conversations/:phone/send-template', adminAuth, sendTemplateMessage);
 router.put('/conversations/:phone/bot-pause', adminAuth, setBotPaused);
+router.put('/conversations/:phone/details', adminAuth, updateConversationDetails);
+router.put('/conversations/:phone/tag', adminAuth, toggleConversationTag);
 
 module.exports = router;

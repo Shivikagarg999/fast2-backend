@@ -276,6 +276,13 @@ const updateOrderStatus = async (req, res) => {
       console.error('Notification error:', notifError);
     }
 
+    try {
+      const { notifyWhatsappOrderStatus } = require('../../../services/whatsappOrderNotifier');
+      await notifyWhatsappOrderStatus(order, status);
+    } catch (waError) {
+      console.error('WhatsApp status notify error:', waError.message);
+    }
+
     res.json({
       message: "Order updated successfully",
       order: formatOrderAmounts(order)
