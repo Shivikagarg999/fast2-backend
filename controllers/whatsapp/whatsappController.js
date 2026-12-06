@@ -267,6 +267,39 @@ const previewForInbound = (message) => {
 const isCatalogButtonText = (text) => /view\s*catalog/i.test(text || "");
 const isApplyCouponButtonText = (text) => /apply\s*coupon/i.test(text || "");
 
+// Keywords that let a customer bail out of a half-finished order flow and start
+// over — important because a mis-read address/pincode can otherwise trap them
+// in an "awaiting_*" state with no way out.
+const RESTART_KEYWORDS = new Set([
+  "restart", "reset", "cancel", "start over", "start again", "startover",
+  "menu", "main menu", "stop", "new order", "start", "hi", "hello", "hey"
+]);
+
+const isRestartCommand = (text) => RESTART_KEYWORDS.has((text || "").trim().toLowerCase());
+
+// Abandons any in-progress (unpaid) WhatsApp order for this phone and shows a
+// fresh start. Paid/confirmed orders are left untouched.
+const handleRestart = async (from) => {
+  await WhatsappOrder.updateMany(
+    {
+      whatsappPhone: from,
+      status: {
+        $in: [
+          "awaiting_pincode", "awaiting_name", "awaiting_address",
+          "awaiting_payment_method", "awaiting_coupon", "pending"
+        ]
+      }
+    },
+    { $set: { status: "cancelled" } }
+  );
+
+  await whatsappService.sendButtons(
+    from,
+    "No problem — let's start fresh! 🛒 Tap below to browse our products.",
+    [{ id: "browse_catalog", title: "View Catalog" }]
+  );
+};
+
 exports.receiveWebhook = async (req, res) => {
   res.sendStatus(200);
 
@@ -343,6 +376,13 @@ exports.receiveWebhook = async (req, res) => {
 
     if (message.type === "text") {
       const text = message.text?.body?.trim() || "";
+
+      // A restart/greeting keyword always wins — it frees a customer stuck in a
+      // half-finished order (e.g. an address the parser keeps rejecting).
+      if (isRestartCommand(text)) {
+        await handleRestart(from);
+        return;
+      }
 
       const awaiting = await WhatsappOrder.findOne({
         whatsappPhone: from,
@@ -547,7 +587,7 @@ const handlePincodeReply = async (whatsappOrder, text) => {
   if (!pinCode) {
     await whatsappService.sendText(
       whatsappOrder.whatsappPhone,
-      `I couldn't find a valid 6-digit pincode.\n\n${PINCODE_PROMPT}`
+      `I couldn't find a valid 6-digit pincode.\n\n${PINCODE_PROMPT}\n\n_(Or reply *restart* to start over.)_`
     );
     return;
   }
@@ -606,7 +646,7 @@ const handleAddressReply = async (whatsappOrder, text) => {
   if (!parsed) {
     await whatsappService.sendText(
       whatsappOrder.whatsappPhone,
-      `I couldn't read that address — please resend it in this format:\n\n${ADDRESS_PROMPT}`
+      `I couldn't read that address — please resend it in this format:\n\n${ADDRESS_PROMPT}\n\n_(Or reply *restart* to start over.)_`
     );
     return;
   }
