@@ -44,7 +44,8 @@ const getNearbyShopProductFilter = async (latitude, longitude) => {
     productFilter: {
       $or: [
         { shop: { $in: shops.map(shop => shop._id) } },
-        { seller: { $in: shops.map(shop => shop.seller) } }
+        { seller: { $in: shops.map(shop => shop.seller) } },
+        { tags: 'test' } // test products show at every location, regardless of proximity
       ]
     }
   };
