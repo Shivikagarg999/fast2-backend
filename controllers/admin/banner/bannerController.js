@@ -1,9 +1,6 @@
 const Banner = require('../../../models/banner');
 const imagekit = require('../../../utils/imagekit');
 
-// @desc    Get all banners
-// @route   GET /api/banners
-// @access  Public
 const getBanners = async (req, res) => {
   try {
     const { active } = req.query;
