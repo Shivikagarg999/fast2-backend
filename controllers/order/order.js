@@ -1126,6 +1126,7 @@ exports.verifyRazorpayPayment = async (req, res) => {
       success: true,
       message: "Payment verified successfully",
       orderId: order.orderId,
+      secretCode: order.secretCode,
       paymentStatus: order.paymentStatus,
       orderPlaced: true
     });
