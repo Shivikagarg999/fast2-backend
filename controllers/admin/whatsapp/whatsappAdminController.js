@@ -9,15 +9,32 @@ const whatsappService = require("../../../services/whatsappService");
 // @route   GET /api/admin/whatsapp/conversations
 exports.getConversations = async (req, res) => {
   try {
-    const { tag, saved } = req.query;
+    const { tag, saved, hasCart } = req.query;
     const filter = {};
     if (tag && tag !== "all") filter.tags = tag.trim().toLowerCase();
     if (saved === "true") filter.isSaved = true;
+
+    // Phones with an in-progress WhatsApp order — items added but the order was
+    // never completed or cancelled (abandoned-cart style leads).
+    const ACTIVE_CART_STATUSES = [
+      "awaiting_pincode", "awaiting_name", "awaiting_address",
+      "awaiting_payment_method", "awaiting_coupon", "pending"
+    ];
+    const cartPhones = await WhatsappOrder.distinct("whatsappPhone", {
+      status: { $in: ACTIVE_CART_STATUSES },
+      "items.0": { $exists: true }
+    });
+    const cartSet = new Set(cartPhones);
+
+    if (hasCart === "true") filter.phone = { $in: cartPhones };
 
     const conversations = await WhatsappConversation.find(filter)
       .sort({ lastMessageAt: -1 })
       .limit(200)
       .lean();
+
+    conversations.forEach((c) => { c.hasCart = cartSet.has(c.phone); });
+
     return res.status(200).json({ success: true, data: conversations });
   } catch (error) {
     console.error("Get WhatsApp conversations error:", error.message);
