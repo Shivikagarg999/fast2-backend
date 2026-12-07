@@ -59,6 +59,8 @@ async function calculateOrderPricing({
     const productFreeThreshold = productDelivery.freeDeliveryThreshold || 0;
 
     const shopKey = getShopDeliveryKey(product);
+    // Test products ship free regardless of distance/threshold.
+    const isTest = Array.isArray(product.tags) && product.tags.includes('test');
 
     if (shopDeliveryMap.has(shopKey)) {
       const existing = shopDeliveryMap.get(shopKey);
@@ -69,6 +71,7 @@ async function calculateOrderPricing({
         lowestFreeThreshold: existing.lowestFreeThreshold > 0 ?
           Math.min(existing.lowestFreeThreshold, productFreeThreshold) :
           productFreeThreshold,
+        forceFree: existing.forceFree || isTest,
         items: [...existing.items, { productId: product._id, itemTotal }]
       });
     } else {
@@ -79,6 +82,7 @@ async function calculateOrderPricing({
         subtotal: itemTotal,
         highestDeliveryCharge: productDeliveryCharges,
         lowestFreeThreshold: productFreeThreshold,
+        forceFree: isTest,
         items: [{ productId: product._id, itemTotal }]
       });
     }
@@ -127,6 +131,15 @@ async function calculateOrderPricing({
       ? shopData.lowestFreeThreshold
       : defaultFreeDeliveryThreshold;
     let appliedDeliveryCharge = 0;
+
+    // Test products: always free, and skip the distance/range check entirely.
+    if (shopData.forceFree) {
+      shopDeliveryBreakdown.push({
+        shopKey, shopName: shopData.shopName, subtotal: roundMoney(shopData.subtotal),
+        deliveryCharge: 0, isFreeDelivery: true, freeDeliveryThreshold: 0, items: shopData.items
+      });
+      continue;
+    }
 
     // Evaluated for every shop (not just charged ones) so the max-distance limit
     // also blocks orders that qualify for free delivery.

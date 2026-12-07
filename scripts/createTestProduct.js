@@ -53,6 +53,7 @@ const createTestProduct = async () => {
   const fields = {
     name: CONFIG.name,
     description: 'Automated test product. Price ₹1. Safe to delete.',
+    tags: ['test'],
     category: category._id,
     price: CONFIG.price,
     oldPrice: CONFIG.price,
