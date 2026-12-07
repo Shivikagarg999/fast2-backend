@@ -254,8 +254,32 @@ exports.verifyWebhook = (req, res) => {
 };
 
 // Best-effort preview text for the admin inbox, per inbound message type.
-const previewForInbound = (message) => {
-  if (message.type === "order") return `🛒 Sent an order (${message.order?.product_items?.length || 0} items)`;
+const previewForInbound = async (message) => {
+  if (message.type === "order") {
+    const items = message.order?.product_items || [];
+    if (!items.length) return "🛒 Sent an empty order";
+
+    // product_retailer_id is our Product _id — resolve names so the admin inbox
+    // shows the real items, not just a count.
+    const validIds = items.map((i) => i.product_retailer_id).filter((id) => /^[a-f0-9]{24}$/i.test(id || ""));
+    let nameMap = new Map();
+    if (validIds.length) {
+      try {
+        const products = await Product.find({ _id: { $in: validIds } }).select("name").lean();
+        nameMap = new Map(products.map((p) => [p._id.toString(), p.name]));
+      } catch (error) {
+        console.error("Inbound order preview product lookup failed:", error.message);
+      }
+    }
+
+    const lines = items.map((i) => {
+      const name = nameMap.get(i.product_retailer_id) || `Item ${i.product_retailer_id}`;
+      const qty = i.quantity || 1;
+      const lineTotal = i.item_price != null ? ` — ₹${Math.round(i.item_price * qty)}` : "";
+      return `• ${name} × ${qty}${lineTotal}`;
+    });
+    return `🛒 Sent an order (${items.length} item${items.length === 1 ? "" : "s"}):\n${lines.join("\n")}`;
+  }
   if (message.type === "interactive") return message.interactive?.button_reply?.title || "Tapped a button";
   if (message.type === "button") return message.button?.text || "Tapped a template button";
   if (message.type === "text") return message.text?.body || "";
@@ -328,7 +352,7 @@ exports.receiveWebhook = async (req, res) => {
     await recordMessage(conversation, {
       direction: "in",
       sentBy: "customer",
-      body: previewForInbound(message),
+      body: await previewForInbound(message),
       type: message.type
     });
 

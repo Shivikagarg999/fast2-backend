@@ -211,6 +211,16 @@ exports.sendTemplate = async (to, name, language, bodyParams = []) => {
     console.error("Template lookup for catalog button failed:", error.message);
   }
 
+  // Render the template's real text (with params filled) so the admin inbox
+  // shows the actual message, not just "[Template: name]".
+  let renderedBody = `[Template: ${name}]`;
+  const bodyText = template?.components?.find((c) => c.type === "BODY")?.text;
+  if (bodyText) {
+    renderedBody = bodyParams.length
+      ? bodyText.replace(/\{\{(\d+)\}\}/g, (_, n) => bodyParams[Number(n) - 1] ?? `{{${n}}}`)
+      : bodyText;
+  }
+
   const excludeIds = new Set();
   for (let attempt = 0; attempt < 5; attempt++) {
     const components = [...bodyComponents];
@@ -231,7 +241,7 @@ exports.sendTemplate = async (to, name, language, bodyParams = []) => {
         language: { code: language },
         ...(components.length ? { components } : {})
       }
-    }, { logBody: `[Template: ${name}]` });
+    }, { logBody: renderedBody });
 
     if (result.ok) return result;
     if (!thumbnailProductId) return result; // not a catalog-button template — nothing to retry
