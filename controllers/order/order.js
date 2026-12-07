@@ -272,6 +272,8 @@ exports.createOrder = async (req, res) => {
         console.error("Failed to parse items:", e);
       }
     }
+
+    console.log(`[createOrder] ▶ Place Order clicked — paymentMethod=${paymentMethod}, useWallet=${useWallet}, items=${Array.isArray(items) ? items.length : '?'}`);
     if (typeof shippingAddress === 'string') {
       try {
         shippingAddress = JSON.parse(shippingAddress);
@@ -535,6 +537,7 @@ exports.createOrder = async (req, res) => {
     if (paymentMethod === "online" && onlinePayableAmount > 0) {
       const paymentSettings = await PaymentSettings.getSettings();
       activeGateway = paymentSettings.activeGateway;
+      console.log(`[createOrder] user=${userId} online order — activeGateway=${activeGateway}, chargeAmount=₹${onlinePayableAmount} (${Math.round(onlinePayableAmount * 100)} paise)`);
 
       if (activeGateway === "none") {
         await session.abortTransaction();
@@ -560,12 +563,14 @@ exports.createOrder = async (req, res) => {
         };
 
         razorpayOrder = await razorpay.orders.create(razorpayOptions);
+        console.log(`[createOrder] ✓ Razorpay order created: ${razorpayOrder.id} amount=${razorpayOrder.amount} paise`);
 
         paymentStatus = "pending";
         cashOnDelivery = 0;
       } catch (razorpayError) {
         await session.abortTransaction();
         session.endSession();
+        console.error(`[createOrder] ✗ Razorpay order creation FAILED: ${razorpayError.message}`, razorpayError.error || '');
         return res.status(500).json({
           success: false,
           error: "Failed to create Razorpay order",
