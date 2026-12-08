@@ -2,6 +2,7 @@ const Product = require("../../models/product");
 const User = require("../../models/user");
 const Order = require("../../models/order");
 const WhatsappOrder = require("../../models/whatsappOrder");
+const AppConfig = require("../../models/appConfig");
 const whatsappService = require("../../services/whatsappService");
 const { findOrCreateConversation, recordMessage, recordStatusUpdate } = require("../../services/whatsappConversationService");
 const { calculateOrderPricing } = require("../../utils/orderPricing");
@@ -294,6 +295,21 @@ const isApplyCouponButtonText = (text) => /apply\s*coupon/i.test(text || "");
 // Keywords that let a customer bail out of a half-finished order flow and start
 // over — important because a mis-read address/pincode can otherwise trap them
 // in an "awaiting_*" state with no way out.
+// Admin can override this from the AppConfig (customer) → whatsappWelcomeMessage
+// field; unset = this fallback. Kept in a constant so there's a single place
+// for the default text.
+const DEFAULT_WHATSAPP_WELCOME = "Welcome to GMKart! 🛒 Tap below to browse products.";
+
+const getWhatsappWelcomeMessage = async () => {
+  try {
+    const cfg = await AppConfig.findOne({ app: "customer" }).select("whatsappWelcomeMessage").lean();
+    const msg = cfg?.whatsappWelcomeMessage?.trim();
+    return msg || DEFAULT_WHATSAPP_WELCOME;
+  } catch {
+    return DEFAULT_WHATSAPP_WELCOME;
+  }
+};
+
 const RESTART_KEYWORDS = new Set([
   "restart", "reset", "cancel", "start over", "start again", "startover",
   "menu", "main menu", "stop", "new order", "start", "hi", "hello", "hey"
@@ -432,7 +448,7 @@ exports.receiveWebhook = async (req, res) => {
 
       await whatsappService.sendButtons(
         from,
-        "Welcome to GMKart! 🛒 Tap below to browse products.",
+        await getWhatsappWelcomeMessage(),
         [{ id: "browse_catalog", title: "View Catalog" }]
       );
     }

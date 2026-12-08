@@ -70,6 +70,13 @@ const appConfigSchema = new mongoose.Schema({
   headerGradientEnd: {
     type: String,
     default: ''
+  },
+  // The first message a WhatsApp customer sees when they say hi / restart.
+  // Editable from admin so marketing can change the tone without a deploy.
+  // Shown with a "View Catalog" button underneath; unset = built-in default.
+  whatsappWelcomeMessage: {
+    type: String,
+    default: ''
   }
 }, { timestamps: true });
 

@@ -23,7 +23,8 @@ exports.getAppConfig = async (req, res) => {
         driverPayoutSlabs: [],
         headerGradientStart: '',
         headerGradientEnd: '',
-        homeAnimationUrl: ''
+        homeAnimationUrl: '',
+        whatsappWelcomeMessage: ''
       });
     }
 
@@ -39,7 +40,8 @@ exports.getAppConfig = async (req, res) => {
       driverPayoutSlabs: config.driverPayoutSlabs || [],
       homeAnimationUrl: config.homeAnimationUrl || '',
       headerGradientStart: config.headerGradientStart || '',
-      headerGradientEnd: config.headerGradientEnd || ''
+      headerGradientEnd: config.headerGradientEnd || '',
+      whatsappWelcomeMessage: config.whatsappWelcomeMessage || ''
     });
   } catch (error) {
     console.error('Get app config error:', error);
@@ -91,7 +93,7 @@ const normalizeSlabs = (slabs, fieldName) => {
 // @access  Private (admin)
 exports.upsertAppConfig = async (req, res) => {
   try {
-    const { app, minVersionCode, latestVersionCode, playStoreUrl, updateMessage, productServiceRadiusKm, freeDeliveryThreshold, deliverySlabs, driverPayoutSlabs, headerGradientStart, headerGradientEnd } = req.body;
+    const { app, minVersionCode, latestVersionCode, playStoreUrl, updateMessage, productServiceRadiusKm, freeDeliveryThreshold, deliverySlabs, driverPayoutSlabs, headerGradientStart, headerGradientEnd, whatsappWelcomeMessage } = req.body;
 
     if (!app || !['customer', 'driver'].includes(app)) {
       return res.status(400).json({ success: false, error: "app must be 'customer' or 'driver'" });
@@ -138,7 +140,8 @@ exports.upsertAppConfig = async (req, res) => {
         }),
         ...(normalizedPayoutSlabs !== undefined && { driverPayoutSlabs: normalizedPayoutSlabs }),
         ...(headerGradientStart !== undefined && { headerGradientStart }),
-        ...(headerGradientEnd !== undefined && { headerGradientEnd })
+        ...(headerGradientEnd !== undefined && { headerGradientEnd }),
+        ...(whatsappWelcomeMessage !== undefined && { whatsappWelcomeMessage })
       },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
