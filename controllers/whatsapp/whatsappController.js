@@ -3,6 +3,7 @@ const User = require("../../models/user");
 const Order = require("../../models/order");
 const WhatsappOrder = require("../../models/whatsappOrder");
 const AppConfig = require("../../models/appConfig");
+const Coupon = require("../../models/coupon");
 const whatsappService = require("../../services/whatsappService");
 const { findOrCreateConversation, recordMessage, recordStatusUpdate } = require("../../services/whatsappConversationService");
 const { calculateOrderPricing } = require("../../utils/orderPricing");
@@ -317,6 +318,52 @@ const RESTART_KEYWORDS = new Set([
 
 const isRestartCommand = (text) => RESTART_KEYWORDS.has((text || "").trim().toLowerCase());
 
+// Fetches active coupons and sends a formatted list to the customer.
+const sendActiveOffers = async (from) => {
+  try {
+    const now = new Date();
+    const coupons = await Coupon.find({
+      isActive: true,
+      startDate: { $lte: now },
+      endDate: { $gte: now }
+    }).select("code description discountType discountValue minOrderAmount benefitType freebieRule").lean();
+
+    if (!coupons.length) {
+      await whatsappService.sendButtons(
+        from,
+        "Abhi koi active offer nahi hai 😔\n\nProducts browse karein — naye offers jaldi aayenge!",
+        [{ id: "browse_catalog", title: "🛒 View Catalogue" }]
+      );
+      return;
+    }
+
+    let text = "🎉 *ACTIVE OFFERS* 🎉\n\n";
+    for (const c of coupons) {
+      let line = `🏷️ *${c.code}*`;
+      if (c.description) line += ` — ${c.description}`;
+      else if (c.benefitType === "free_quantity") line += " — Free item offer!";
+      else if (c.discountType === "percentage") line += ` — ${c.discountValue}% OFF`;
+      else if (c.discountType === "flat") line += ` — ₹${c.discountValue} OFF`;
+      if (c.minOrderAmount) line += ` (min ₹${c.minOrderAmount})`;
+      text += line + "\n";
+    }
+    text += "\nOrder place karte waqt coupon apply kar sakte hain! 👇";
+
+    await whatsappService.sendButtons(
+      from,
+      text,
+      [{ id: "browse_catalog", title: "🛒 Order Karein" }]
+    );
+  } catch (err) {
+    console.error("sendActiveOffers error:", err);
+    await whatsappService.sendButtons(
+      from,
+      "Offers load nahi ho paaye 😔 Please try again!",
+      [{ id: "see_offers", title: "🎉 Retry" }]
+    );
+  }
+};
+
 // Abandons any in-progress (unpaid) WhatsApp order for this phone and shows a
 // fresh start. Paid/confirmed orders are left untouched.
 const handleRestart = async (from) => {
@@ -335,7 +382,7 @@ const handleRestart = async (from) => {
 
   await whatsappService.sendButtons(
     from,
-    "No problem — let's start fresh! 🛒 Tap below to browse our products.",
+    await getWhatsappWelcomeMessage(),
     [{ id: "browse_catalog", title: "View Catalog" }]
   );
 };
@@ -399,6 +446,10 @@ exports.receiveWebhook = async (req, res) => {
         }
       } else if (replyId === "apply_coupon") {
         await promptForCoupon(from);
+      } else if (replyId === "restart_convo") {
+        await handleRestart(from);
+      } else if (replyId === "see_offers") {
+        await sendActiveOffers(from);
       }
       return;
     }
@@ -446,10 +497,15 @@ exports.receiveWebhook = async (req, res) => {
         return;
       }
 
+      // Unknown message — show 3 helpful options.
       await whatsappService.sendButtons(
         from,
-        await getWhatsappWelcomeMessage(),
-        [{ id: "browse_catalog", title: "View Catalog" }]
+        "Sorry, is message ko samajh nahi paaya 🙏\n\nNeeche se choose karein:",
+        [
+          { id: "restart_convo", title: "🔄 Restart" },
+          { id: "browse_catalog", title: "🛒 View Catalogue" },
+          { id: "see_offers", title: "🎉 See Offers" }
+        ]
       );
     }
   } catch (error) {
