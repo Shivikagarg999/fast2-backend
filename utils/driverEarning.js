@@ -1,5 +1,5 @@
 const AppConfig = require('../models/appConfig');
-const { getDistanceKm } = require('./geo');
+const { getDistanceKm, sumTieredSlabCharge } = require('./geo');
 
 // Used only when no driverPayoutSlabs are configured yet (fresh install) —
 // admin's requested default: flat ₹30 for the first 3km, then ₹10/km.
@@ -13,9 +13,14 @@ const DEFAULT_DRIVER_PAYOUT_SLABS = [
 // so a trip past the last band is paid at that band's rate instead of refused.
 const calculatePayoutFromSlabs = (distanceKm, slabs) => {
   const sorted = [...slabs].sort((a, b) => a.fromKm - b.fromKm);
-  const band = sorted.find((slab) => distanceKm >= slab.fromKm && distanceKm <= slab.toKm) || sorted[sorted.length - 1];
-  const charge = band.chargeType === 'flat' ? band.rate : band.rate * distanceKm;
-  return Math.round(charge * 100) / 100;
+  const last = sorted[sorted.length - 1];
+  // Tiered/cumulative across bands (like the customer delivery charge).
+  let charge = sumTieredSlabCharge(distanceKm, sorted);
+  // A trip past the last band is still paid, at that last band's rate.
+  if (distanceKm > last.toKm && last.chargeType === 'per_km') {
+    charge = Math.round((charge + last.rate * (distanceKm - last.toKm)) * 100) / 100;
+  }
+  return charge;
 };
 
 const getDriverPayoutSlabs = async () => {

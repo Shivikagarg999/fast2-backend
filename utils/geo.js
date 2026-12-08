@@ -9,9 +9,27 @@ const getDistanceKm = (lat1, lng1, lat2, lng2) => {
   return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-// slabs need not be pre-sorted. The distance falls into exactly one band;
-// that band's own rate is the charge (a flat fee, or a per-km rate times the
-// full distance) — bands are not summed across each other.
+// Charge is cumulative/tiered across the (contiguous) bands, like tax brackets:
+// every band the distance reaches into contributes, and bands are summed.
+//   - per_km band: rate × (the km of the distance that fall inside this band)
+//   - flat band:   the flat rate, added once the distance reaches into the band
+// e.g. slabs [0-3 flat ₹20] + [3-6 per_km ₹10] for a 5 km trip =
+//   ₹20 + ₹10 × (5-3) = ₹40 (the earlier bands are NOT ignored).
+// slabs need not be pre-sorted; they are assumed contiguous (enforced on save).
+const sumTieredSlabCharge = (distanceKm, sortedBands) => {
+  let charge = 0;
+  for (const band of sortedBands) {
+    if (distanceKm <= band.fromKm) break; // distance doesn't reach this band
+    if (band.chargeType === 'flat') {
+      charge += band.rate;
+    } else {
+      const kmInBand = Math.min(distanceKm, band.toKm) - band.fromKm;
+      charge += band.rate * kmInBand;
+    }
+  }
+  return Math.round(charge * 100) / 100;
+};
+
 const calculateSlabDeliveryCharge = (distanceKm, slabs) => {
   if (!slabs || !slabs.length) return null;
 
@@ -22,16 +40,7 @@ const calculateSlabDeliveryCharge = (distanceKm, slabs) => {
     return { withinRange: false, maxKm };
   }
 
-  const band = sorted.find((slab) => distanceKm >= slab.fromKm && distanceKm <= slab.toKm)
-    || (distanceKm < sorted[0].fromKm ? sorted[0] : null);
-
-  if (!band) {
-    return { withinRange: false, maxKm };
-  }
-
-  const charge = band.chargeType === 'flat' ? band.rate : band.rate * distanceKm;
-
-  return { withinRange: true, charge: Math.round(charge * 100) / 100, maxKm };
+  return { withinRange: true, charge: sumTieredSlabCharge(distanceKm, sorted), maxKm };
 };
 
-module.exports = { getDistanceKm, calculateSlabDeliveryCharge };
+module.exports = { getDistanceKm, calculateSlabDeliveryCharge, sumTieredSlabCharge };
