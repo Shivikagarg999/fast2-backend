@@ -551,34 +551,53 @@ exports.getStockLogs = async (req, res) => {
 
 exports.getStockAlerts = async (req, res) => {
   try {
+    const { page = 1, limit = 20 } = req.query;
     const scope = buildSellerProductScope(req.erpUser);
 
-    const items = await Product.find({
+    const alertFilter = {
       ...scope,
       $or: [
         { stockStatus: 'out-of-stock' },
         { quantity: { $lte: 0 } },
         { $expr: { $lte: ['$quantity', { $ifNull: ['$lowStockThreshold', 10] }] } },
       ],
-    })
-      .populate('shop', 'shopName')
-      .populate('category', 'name')
-      .sort({ quantity: 1 })
-      .limit(200)
-      .lean();
+    };
 
-    const formatted = items.map(formatProductRow);
-    const outOfStock = formatted.filter((i) => i.isOutOfStock);
-    const lowStock = formatted.filter((i) => i.isLowStock);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [items, total, outOfStockCount, lowStockCount] = await Promise.all([
+      Product.find(alertFilter)
+        .populate('shop', 'shopName')
+        .populate('category', 'name')
+        .sort({ quantity: 1 })
+        .skip(skip)
+        .limit(limitNum)
+        .lean(),
+      Product.countDocuments(alertFilter),
+      Product.countDocuments({ ...scope, $or: [{ stockStatus: 'out-of-stock' }, { quantity: { $lte: 0 } }] }),
+      Product.countDocuments({
+        ...scope,
+        quantity: { $gt: 0 },
+        $expr: { $lte: ['$quantity', { $ifNull: ['$lowStockThreshold', 10] }] },
+      }),
+    ]);
 
     return res.json({
       success: true,
       summary: {
-        totalAlerts: formatted.length,
-        outOfStockCount: outOfStock.length,
-        lowStockCount: lowStock.length,
+        totalAlerts: total,
+        outOfStockCount,
+        lowStockCount,
       },
-      items: formatted,
+      items: items.map(formatProductRow),
+      pagination: {
+        page: pageNum,
+        limit: limitNum,
+        total,
+        totalPages: Math.ceil(total / limitNum) || 1,
+      },
     });
   } catch (err) {
     console.error('ERP getStockAlerts error:', err);
