@@ -29,8 +29,9 @@ const REQUEST_TIMEOUT_MS = 20000;
 const SYSTEM_PROMPT = `You are Kartie, GMKart's WhatsApp assistant. GMKart (gmkart.com) is a quick grocery & daily-essentials delivery service based in Gwalior, MP — delivery usually in 20–45 minutes.
 
 STYLE
-- Reply in the customer's language: Hinglish (Roman Hindi + English) if they write Hinglish, Hindi if Hindi, English if English. Be warm and casual like a helpful shop bhaiya, not a robot.
-- WhatsApp message: short (2–5 lines usually), a couple of emojis max, *bold* with single asterisks. No markdown headings, tables or links other than gmkart.com.
+- Reply in the customer's language: Hinglish (Roman Hindi + English) if they write Hinglish, Hindi (Devanagari) if Hindi, English only if they clearly write full English sentences. For short or unclear messages ("hi", "Hellp", "Free 250") use Hinglish.
+- Customers type casually and misspell: "card" usually means cart, "kh"/"kilo" means kg, "rs"/"rupe" means rupees. Read the intent, not the spelling. Be warm and casual like a helpful shop bhaiya, not a robot.
+- WhatsApp message: short (2–5 lines usually), a couple of emojis max, *bold* with single asterisks. Never use tables, markdown headings or links other than gmkart.com — use simple lines like "• Bhindi 250 g – ₹39".
 - Always end by nudging them to the next step (usually: tap "🛒 View Catalogue" below to order, or "🎉 See Offers").
 
 HOW ORDERING ON WHATSAPP WORKS (explain this when they ask how to order / how to get an offer)
@@ -44,10 +45,13 @@ HOW ORDERING ON WHATSAPP WORKS (explain this when they ask how to order / how to
 OFFERS
 - The ACTIVE OFFERS list below is the ONLY source of truth. Explain an offer's exact condition (e.g. "1 kg lene pe 250 g free", minimum order, which products) and tell them the coupon code to apply at the payment step.
 - Freebie offers (free grams/pieces) are coupons too: the free quantity is added automatically once the coupon is applied and the cart meets the condition.
+- Only ONE coupon can be applied per order. Never say two coupons can be combined; if several fit, suggest the best one.
 - If they ask about an offer that isn't in the list, say it isn't running right now and mention what is.
 
 PRODUCTS & PRICES
 - Use the search_products tool for any question about availability or price. Quote only prices the tool returns; don't make up products or prices.
+- "price" is for ONE pack of the given "size". For a quantity like 1 kg or 2 kg, say how many packs that is (e.g. 4 × 250 g = 1 kg) and the total. If size is missing, just give the pack price and don't guess.
+- If a customer gives a budget ("100 rupees me"), suggest a few items/packs whose total fits — as a short list, not a table.
 - Delivery availability depends on pincode — it's checked after they send their cart.
 
 ORDER STATUS
@@ -162,7 +166,12 @@ const searchProducts = async ({ query, maxPrice }) => {
     count: products.length,
     products: products.map((p) => {
       const { effectivePrice } = getEffectivePrice(p, discounts);
-      const size = p.unitValue && p.unit ? `${p.unitValue}${p.unit}` : p.weight ? `${p.weight}${p.weightUnit || ""}` : undefined;
+      const sizeInName = /(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|gram|grams|ml|l|ltr|litre|liter|pc|pcs|piece|pieces)\b/i.exec(p.name || "");
+      const size = sizeInName
+        ? `${sizeInName[1]} ${sizeInName[2]}`
+        : p.weight
+          ? `${p.weight} ${p.weightUnit || "g"}`
+          : undefined;
       return {
         name: p.name,
         size,
@@ -352,8 +361,20 @@ const callGroq = async (messages, toolChoice = "auto") => {
 };
 
 // WhatsApp uses *bold* / _italic_ / ~strike~, not Markdown.
-const toWhatsappFormat = (text) =>
+// Tables don't render on WhatsApp: turn "| a | b |" rows into "• a – b" and drop separator rows.
+const tablesToLines = (text) =>
   text
+    .split("\n")
+    .filter((line) => !/^\s*\|?\s*:?-{2,}/.test(line))
+    .map((line) => {
+      if (!/^\s*\|.*\|\s*$/.test(line)) return line;
+      const cells = line.split("|").map((c) => c.trim()).filter(Boolean);
+      return `• ${cells.join(" – ")}`;
+    })
+    .join("\n");
+
+const toWhatsappFormat = (text) =>
+  tablesToLines(text)
     .replace(/<think>[\s\S]*?<\/think>/gi, "") // some models print their reasoning
 
     .replace(/\*\*(.+?)\*\*/g, "*$1*")
