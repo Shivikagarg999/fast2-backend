@@ -250,9 +250,16 @@ const updateOrderStatus = async (req, res) => {
       return res.status(400).json({ message: "Invalid status value" });
     }
 
+    const existingOrder = await Order.findById(req.params.id).select('status items orderId');
+    if (!existingOrder) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+    const previousStatus = existingOrder.status;
+
     const updateData = {};
     if (status) updateData.status = status;
     if (status === 'delivered') updateData.deliveredAt = new Date();
+    if (status === 'cancelled') updateData.cancelledAt = new Date();
     if (deliveryNotes !== undefined) updateData.deliveryNotes = deliveryNotes;
     if (estimatedDelivery) updateData.estimatedDelivery = estimatedDelivery;
     if (trackingNumber) updateData.trackingNumber = trackingNumber;
@@ -267,6 +274,30 @@ const updateOrderStatus = async (req, res) => {
 
     if (!order) {
       return res.status(404).json({ message: "Order not found" });
+    }
+
+    try {
+      const { recordOrderTimeline, restoreOrderStock } = require('../../../utils/erpHooks');
+      if (status) {
+        await recordOrderTimeline({
+          orderId: order._id,
+          status,
+          previousStatus,
+          changedBy: { role: 'admin', id: req.admin?._id || null, name: req.admin?.name || 'Admin' },
+          note: deliveryNotes || '',
+        });
+        if (status === 'cancelled' && previousStatus !== 'cancelled') {
+          await restoreOrderStock({
+            items: existingOrder.items,
+            orderId: order._id,
+            changeType: 'order_cancelled',
+            changeReason: `Order ${existingOrder.orderId || order._id} cancelled by admin`,
+            changedBy: { role: 'admin', id: req.admin?._id || null, name: req.admin?.name || 'Admin' },
+          });
+        }
+      }
+    } catch (erpErr) {
+      console.error('ERP hook error (admin updateOrderStatus):', erpErr.message);
     }
 
     try {

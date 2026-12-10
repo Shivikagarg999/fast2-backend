@@ -279,12 +279,41 @@ exports.updateOrderStatus = async (req, res) => {
       });
     }
 
+    const previousStatus = order.status;
     order.status = status;
+    if (status === 'delivered' && !order.deliveredAt) {
+      order.deliveredAt = new Date();
+    }
+    if (status === 'cancelled' && !order.cancelledAt) {
+      order.cancelledAt = new Date();
+    }
     if (notes) {
       order.deliveryNotes = notes;
     }
 
     await order.save();
+
+    try {
+      const { recordOrderTimeline, restoreOrderStock } = require('../../utils/erpHooks');
+      await recordOrderTimeline({
+        orderId: order._id,
+        status,
+        previousStatus,
+        changedBy: { role: 'seller', id: req.seller?._id || sellerId, name: req.seller?.name || 'Seller' },
+        note: notes || '',
+      });
+      if (status === 'cancelled' && previousStatus !== 'cancelled') {
+        await restoreOrderStock({
+          items: order.items,
+          orderId: order._id,
+          changeType: 'order_cancelled',
+          changeReason: `Order ${order.orderId || order._id} cancelled by seller`,
+          changedBy: { role: 'seller', id: req.seller?._id || sellerId, name: req.seller?.name || 'Seller' },
+        });
+      }
+    } catch (erpErr) {
+      console.error('ERP hook error (seller updateOrderStatus):', erpErr.message);
+    }
 
     try {
       const { notifyWhatsappOrderStatus } = require('../../services/whatsappOrderNotifier');

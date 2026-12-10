@@ -33,7 +33,11 @@ const allowedOrigins = [
   "https://promotor.gmkart.com",
   "https://www.promotor.gmkart.com",
   "https://taskmare.online",
-  "https://www.taskmare.online"
+  "https://www.taskmare.online",
+  "https://erp.gmkart.com",
+  "https://www.erp.gmkart.com",
+  "http://localhost:5175",
+  "http://localhost:5176"
 ];
 
 app.use(

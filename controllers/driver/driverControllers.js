@@ -170,6 +170,7 @@ exports.acceptOrder = async (req, res) => {
       return res.status(400).json({ success: false, message: "Order already assigned to another driver" });
     }
 
+    const prevAcceptStatus = order.status;
     order.driver = driver._id;
     order.status = "accepted";
 
@@ -183,6 +184,19 @@ exports.acceptOrder = async (req, res) => {
     order.driverPayout = await calculateDriverPayout(order.driverPayoutDistanceKm);
 
     await order.save();
+
+    try {
+      const { recordOrderTimeline } = require('../../utils/erpHooks');
+      await recordOrderTimeline({
+        orderId: order._id,
+        status: 'accepted',
+        previousStatus: prevAcceptStatus,
+        changedBy: { role: 'driver', id: driver._id, name: driver.name || 'Driver' },
+        note: 'Order accepted by driver',
+      });
+    } catch (erpErr) {
+      console.error('ERP hook error (driver accept):', erpErr.message);
+    }
 
     driver.workInfo.currentOrder = order._id;
     driver.workInfo.availability = "on-delivery";
@@ -279,8 +293,22 @@ exports.markOrderPickedUp = async (req, res) => {
       return res.status(400).json({ success: false, message: "Order not in confirmed state" });
     }
 
+    const prevPickupStatus = order.status;
     order.status = "picked-up";
     await order.save();
+
+    try {
+      const { recordOrderTimeline } = require('../../utils/erpHooks');
+      await recordOrderTimeline({
+        orderId: order._id,
+        status: 'picked-up',
+        previousStatus: prevPickupStatus,
+        changedBy: { role: 'driver', id: req.driver?._id || null, name: req.driver?.name || 'Driver' },
+        note: 'Order picked up by driver',
+      });
+    } catch (erpErr) {
+      console.error('ERP hook error (driver pickup):', erpErr.message);
+    }
 
     notifyWhatsappOrderStatus(order, "picked-up");
 
@@ -427,10 +455,24 @@ exports.markOrderDelivered = async (req, res) => {
       });
     }
 
+    const prevDeliverStatus = order.status;
     order.status = "delivered";
     order.paymentStatus = "paid";
     order.deliveredAt = new Date();
     await order.save();
+
+    try {
+      const { recordOrderTimeline } = require('../../utils/erpHooks');
+      await recordOrderTimeline({
+        orderId: order._id,
+        status: 'delivered',
+        previousStatus: prevDeliverStatus,
+        changedBy: { role: 'driver', id: req.driver?._id || null, name: req.driver?.name || 'Driver' },
+        note: 'Order delivered by driver',
+      });
+    } catch (erpErr) {
+      console.error('ERP hook error (driver deliver):', erpErr.message);
+    }
 
     notifyWhatsappOrderStatus(order, "delivered");
 

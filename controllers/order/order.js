@@ -877,6 +877,26 @@ exports.createOrder = async (req, res) => {
 
     await Promise.all(payoutPromises);
 
+    try {
+      const { deductOrderStock, recordOrderTimeline } = require('../../utils/erpHooks');
+      await deductOrderStock({
+        items: order.items,
+        orderId: order._id,
+        changedBy: { role: 'user', id: userId, name: 'Customer' },
+        session,
+      });
+      await recordOrderTimeline({
+        orderId: order._id,
+        status: order.status || 'pending',
+        previousStatus: '',
+        changedBy: { role: 'user', id: userId, name: 'Customer' },
+        note: `Order ${order.orderId} placed`,
+        session,
+      });
+    } catch (erpErr) {
+      console.error('ERP hook error (createOrder):', erpErr.message);
+    }
+
     await session.commitTransaction();
     session.endSession();
 
