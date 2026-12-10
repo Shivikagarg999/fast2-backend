@@ -9,6 +9,12 @@ const Seller = require('../../models/seller');
 const Shop = require('../../models/shop');
 const ShopReview = require('../../models/shopReview');
 const imagekit = require('../../utils/imagekit');
+const {
+  generateUniqueBarcode,
+  normalizeBarcode,
+  isValidBarcode,
+  findBarcodeConflict,
+} = require('../../utils/barcode');
 
 function buildSellerProductScope(erpUser) {
   if (erpUser.role !== 'seller') return {};
@@ -39,6 +45,7 @@ function formatProductRow(product) {
     _id: product._id,
     name: product.name,
     sku: extractPrimarySku(product),
+    barcode: product.barcode || '',
     brand: product.brand || '',
     image: product.images?.[0]?.url || '',
     imagesCount: Array.isArray(product.images) ? product.images.length : 0,
@@ -54,6 +61,11 @@ function formatProductRow(product) {
     stockStatus: product.stockStatus,
     isActive: product.isActive !== false,
     tags: product.tags || [],
+    hsnCode: product.hsnCode || '',
+    gstPercent: Number(product.gstPercent || 0),
+    taxType: product.taxType || 'inclusive',
+    unit: product.unit || '',
+    unitValue: product.unitValue ?? null,
     createdAt: product.createdAt,
     updatedAt: product.updatedAt,
   };
@@ -76,6 +88,14 @@ function escapeCsvCell(value) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
+}
+
+async function checkBarcode(barcode, owner, excludeId) {
+  if (!isValidBarcode(barcode)) {
+    return 'Barcode must be 3-48 characters: letters, numbers, - . _';
+  }
+  const clash = await findBarcodeConflict(Product, barcode, owner, excludeId);
+  return clash ? `Barcode ${barcode} is already used by "${clash.name}"` : null;
 }
 
 async function uploadImagesToImageKit(files, ownerId) {
@@ -169,7 +189,7 @@ exports.getProducts = async (req, res) => {
     if (search && String(search).trim()) {
       const term = String(search).trim();
       const regex = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      const searchOr = [{ name: regex }, { brand: regex }, { 'variants.options.sku': regex }];
+      const searchOr = [{ name: regex }, { brand: regex }, { barcode: regex }, { 'variants.options.sku': regex }];
       if (mongoose.Types.ObjectId.isValid(term)) searchOr.push({ _id: term });
       filter.$and = filter.$and || [];
       filter.$and.push({ $or: searchOr });
@@ -362,6 +382,12 @@ exports.createProduct = async (req, res) => {
       subcategoryId = subcategory._id;
     }
 
+    const barcode = normalizeBarcode(body.barcode);
+    if (barcode) {
+      const barcodeError = await checkBarcode(barcode, { shop: shopId, seller: sellerId });
+      if (barcodeError) return res.status(400).json({ success: false, message: barcodeError });
+    }
+
     const quantity = Number(body.quantity) || 0;
     const stockStatus = quantity > 0 ? 'in-stock' : 'out-of-stock';
     const price = Number(body.price);
@@ -385,6 +411,7 @@ exports.createProduct = async (req, res) => {
       name: String(body.name).trim(),
       description: body.description || '',
       brand: body.brand || '',
+      barcode: barcode || undefined,
       category: categoryId,
       subcategory: subcategoryId,
       tags: Array.isArray(tags) ? tags : [],
@@ -529,7 +556,16 @@ exports.updateProduct = async (req, res) => {
       : existing.serviceablePincodes;
     const tags = body.tags !== undefined ? parseMaybeJSON(body.tags, existing.tags) : existing.tags;
 
+    // A blank value keeps the current barcode; every product must have one.
+    let barcode = normalizeBarcode(body.barcode);
+    if (barcode && barcode !== existing.barcode) {
+      const barcodeError = await checkBarcode(barcode, existing, existing._id);
+      if (barcodeError) return res.status(400).json({ success: false, message: barcodeError });
+    }
+    barcode = barcode || existing.barcode || (await generateUniqueBarcode(Product));
+
     const updateData = {
+      barcode,
       name: body.name !== undefined ? String(body.name).trim() : existing.name,
       description: body.description !== undefined ? body.description : existing.description,
       brand: body.brand !== undefined ? body.brand : existing.brand,
@@ -689,7 +725,7 @@ exports.bulkAction = async (req, res) => {
 const CSV_COLUMNS = [
   'name', 'description', 'brand', 'category', 'subcategory', 'price', 'oldPrice',
   'discountPercentage', 'quantity', 'unit', 'unitValue', 'hsnCode', 'gstPercent',
-  'tags', 'minOrderQuantity', 'maxOrderQuantity', 'serviceablePincodes',
+  'tags', 'minOrderQuantity', 'maxOrderQuantity', 'serviceablePincodes', 'barcode',
 ];
 
 function parseCsvLine(line) {
@@ -726,7 +762,7 @@ exports.getBulkTemplate = async (req, res) => {
   const headerRow = [...CSV_COLUMNS, req.erpUser.role === 'admin' ? 'sellerEmail' : null].filter(Boolean);
   const sampleRow = [
     'Fresh Tomatoes 500g', 'Farm fresh red tomatoes', 'GMKart Fresh', 'Vegetables', 'Fresh Vegetables',
-    '45', '55', '', '100', 'g', '500', '0702', '5', 'fresh;vegetables', '1', '10', '110001;110002',
+    '45', '55', '', '100', 'g', '500', '0702', '5', 'fresh;vegetables', '1', '10', '110001;110002', '',
   ];
   if (req.erpUser.role === 'admin') sampleRow.push('seller@example.com');
 
@@ -871,10 +907,21 @@ exports.bulkUploadProducts = async (req, res) => {
         const quantity = Number(get('quantity')) || 0;
         const tagsRaw = get('tags');
 
+        const barcode = normalizeBarcode(get('barcode'));
+        if (barcode) {
+          const barcodeError = await checkBarcode(barcode, { shop: rowShopId, seller: rowSellerId });
+          if (barcodeError) {
+            results.errors.push({ row: rowNum, reason: barcodeError });
+            results.failed++;
+            continue;
+          }
+        }
+
         const product = new Product({
           name,
           description: get('description') || '',
           brand: get('brand') || '',
+          barcode: barcode || undefined,
           category: category._id,
           subcategory: subcategoryId,
           tags: tagsRaw ? tagsRaw.split(';').map((t) => t.trim()).filter(Boolean) : [],
@@ -1042,6 +1089,59 @@ exports.getProductAnalytics = async (req, res) => {
   } catch (err) {
     console.error('ERP getProductAnalytics error:', err);
     return res.status(500).json({ success: false, message: 'Failed to load product analytics', error: err.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────
+// Barcodes
+// ─────────────────────────────────────────────────────────────────────────
+
+function barcodeScope(req, shopId) {
+  const and = [buildSellerProductScope(req.erpUser)];
+  if (req.erpUser.role === 'admin' && shopId && mongoose.Types.ObjectId.isValid(shopId)) {
+    and.push({ shop: shopId });
+  }
+  return and;
+}
+
+// Exact match for a scanned code (barcode first, then variant SKU).
+exports.lookupBarcode = async (req, res) => {
+  try {
+    const code = normalizeBarcode(req.query.code);
+    if (!code) return res.status(400).json({ success: false, message: 'Barcode is required' });
+
+    const and = barcodeScope(req, req.query.shopId);
+    const product =
+      (await Product.findOne({ $and: [...and, { barcode: code }] }).sort({ isActive: -1 }).lean()) ||
+      (await Product.findOne({ $and: [...and, { 'variants.options.sku': code }] }).sort({ isActive: -1 }).lean());
+
+    if (!product) {
+      return res.status(404).json({ success: false, message: `No product found for barcode ${code}` });
+    }
+    return res.json({ success: true, product: formatProductRow(product) });
+  } catch (err) {
+    console.error('ERP lookupBarcode error:', err);
+    return res.status(500).json({ success: false, message: 'Barcode lookup failed', error: err.message });
+  }
+};
+
+// Assigns a barcode to older products that were created without one.
+exports.generateMissingBarcodes = async (req, res) => {
+  try {
+    const and = barcodeScope(req, req.body?.shopId);
+    const missing = { $or: [{ barcode: { $exists: false } }, { barcode: null }, { barcode: '' }] };
+    const products = await Product.find({ $and: [...and, missing] }).select('_id').limit(500).lean();
+
+    for (const p of products) {
+      const barcode = await generateUniqueBarcode(Product);
+      await Product.updateOne({ _id: p._id }, { $set: { barcode } });
+    }
+
+    const remaining = await Product.countDocuments({ $and: [...and, missing] });
+    return res.json({ success: true, generated: products.length, remaining });
+  } catch (err) {
+    console.error('ERP generateMissingBarcodes error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to generate barcodes', error: err.message });
   }
 };
 

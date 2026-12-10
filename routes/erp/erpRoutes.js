@@ -10,6 +10,7 @@ const returnController = require('../../controllers/erp/returnController');
 const settingsController = require('../../controllers/erp/settingsController');
 const productController = require('../../controllers/erp/productController');
 const categoryController = require('../../controllers/erp/categoryController');
+const shopBillingController = require('../../controllers/erp/shopBillingController');
 
 // Auth
 router.post('/auth/login', authController.login);
@@ -53,6 +54,8 @@ router.get('/products/bulk-template', erpAuth, productController.getBulkTemplate
 router.post('/products/bulk-upload', erpAuth, upload.single('file'), productController.bulkUploadProducts);
 router.post('/products/bulk-action', erpAuth, productController.bulkAction);
 router.get('/products/sellers', erpAuth, requireErpAdmin, productController.getSellersList);
+router.get('/products/barcode-lookup', erpAuth, productController.lookupBarcode);
+router.post('/products/generate-barcodes', erpAuth, productController.generateMissingBarcodes);
 router.get('/products/:productId', erpAuth, productController.getProductDetail);
 router.post(
   '/products',
@@ -80,6 +83,25 @@ router.get('/subcategories', erpAuth, categoryController.getSubcategories);
 router.post('/subcategories', erpAuth, requireErpAdmin, categoryController.createSubcategory);
 router.put('/subcategories/:id', erpAuth, requireErpAdmin, categoryController.updateSubcategory);
 router.delete('/subcategories/:id', erpAuth, requireErpAdmin, categoryController.deleteSubcategory);
+
+// Shop Billing — a shop's own counter sales, purchases & expenses (kept separate from GMKart orders)
+router.get('/shop-billing/summary', erpAuth, shopBillingController.getSummary);
+router.get('/shop-billing/profile', erpAuth, shopBillingController.getProfile);
+router.put('/shop-billing/profile', erpAuth, shopBillingController.updateProfile);
+router.get('/shop-billing/bills', erpAuth, shopBillingController.getBills);
+router.post('/shop-billing/bills', erpAuth, shopBillingController.createBill);
+router.get('/shop-billing/bills/:id', erpAuth, shopBillingController.getBillDetail);
+router.post('/shop-billing/bills/:id/payments', erpAuth, shopBillingController.addBillPayment);
+router.put('/shop-billing/bills/:id/cancel', erpAuth, shopBillingController.cancelBill);
+router.get('/shop-billing/purchases', erpAuth, shopBillingController.getPurchases);
+router.post('/shop-billing/purchases', erpAuth, shopBillingController.createPurchase);
+router.get('/shop-billing/purchases/:id', erpAuth, shopBillingController.getPurchaseDetail);
+router.post('/shop-billing/purchases/:id/payments', erpAuth, shopBillingController.addPurchasePayment);
+router.delete('/shop-billing/purchases/:id', erpAuth, shopBillingController.deletePurchase);
+router.get('/shop-billing/expenses', erpAuth, shopBillingController.getExpenses);
+router.post('/shop-billing/expenses', erpAuth, shopBillingController.createExpense);
+router.put('/shop-billing/expenses/:id', erpAuth, shopBillingController.updateExpense);
+router.delete('/shop-billing/expenses/:id', erpAuth, shopBillingController.deleteExpense);
 
 // Settings
 router.get('/settings', erpAuth, settingsController.getSettings);

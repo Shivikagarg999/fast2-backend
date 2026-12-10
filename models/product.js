@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { generateUniqueBarcode } = require('../utils/barcode');
 
 const slugify = (value) => {
   const slug = String(value || '')
@@ -35,6 +36,8 @@ const productSchema = new mongoose.Schema({
   slug: { type: String, lowercase: true, trim: true },
   description: { type: String },
   brand: { type: String },
+  // Manufacturer barcode, or an in-store EAN-13 generated when none is given.
+  barcode: { type: String, trim: true },
   category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
   subcategory: { type: mongoose.Schema.Types.ObjectId, ref: 'Subcategory' },
   // Free-form labels (e.g. "combo", "festive-fasting") an admin can group products
@@ -126,6 +129,7 @@ const productSchema = new mongoose.Schema({
 
 productSchema.index({ slug: 1 }, { unique: true, sparse: true });
 productSchema.index({ tags: 1 });
+productSchema.index({ barcode: 1 });
 
 productSchema.statics.createUniqueSlug = function (name, productId) {
   return buildUniqueSlug(this, name, productId);
@@ -143,6 +147,9 @@ productSchema.pre('save', function (next) {
 productSchema.pre('validate', async function (next) {
   if (this.isNew || this.isModified('name') || !this.slug) {
     this.slug = await buildUniqueSlug(this.constructor, this.name, this._id);
+  }
+  if (this.isNew && !this.barcode) {
+    this.barcode = await generateUniqueBarcode(this.constructor);
   }
   next();
 });
