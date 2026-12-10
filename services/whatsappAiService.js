@@ -13,6 +13,14 @@ const { getActiveDiscounts, getEffectivePrice } = require("../utils/discountHelp
 
 const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = process.env.GROQ_WHATSAPP_MODEL || "openai/gpt-oss-120b";
+// Each Groq model has its own per-minute token limit, so when the main model is
+// rate limited the next one usually still has room.
+const GROQ_FALLBACK_MODELS = (process.env.GROQ_WHATSAPP_FALLBACK_MODELS || "openai/gpt-oss-20b,qwen/qwen3.8-27b")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+const MODELS = [...new Set([GROQ_MODEL, ...GROQ_FALLBACK_MODELS])];
+const MAX_RATE_LIMIT_WAIT_MS = 8000;
 const HISTORY_LIMIT = 12;
 const HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_TOOL_ROUNDS = 3;
@@ -64,7 +72,7 @@ const TOOLS = [
         type: "object",
         properties: {
           query: { type: "string", description: "Product keyword, e.g. \"atta\", \"paneer\", \"amul milk\"" },
-          maxPrice: { type: "number", description: "Optional budget in rupees" }
+          maxPrice: { type: ["number", "null"], description: "Optional budget in rupees" }
         },
         required: ["query"]
       }
@@ -78,7 +86,7 @@ const TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          orderId: { type: "string", description: "Order number the customer mentioned, e.g. GMK1234 (optional)" }
+          orderId: { type: ["string", "null"], description: "Order number the customer mentioned, e.g. GMK1234 (optional)" }
         }
       }
     }
@@ -141,7 +149,7 @@ const searchProducts = async ({ query, maxPrice }) => {
     stockStatus: "in-stock",
     $and: tokens.map((t) => ({ name: new RegExp(escapeRegex(t), "i") }))
   };
-  if (Number.isFinite(Number(maxPrice))) filter.price = { $lte: Number(maxPrice) };
+  if (maxPrice != null && Number.isFinite(Number(maxPrice)) && Number(maxPrice) > 0) filter.price = { $lte: Number(maxPrice) };
 
   const products = await Product.find(filter)
     .select("name price oldPrice unit unitValue weight weightUnit category discountPercentage")
@@ -270,7 +278,10 @@ const loadHistory = async (conversationId) => {
     .map((m) => ({ role: m.direction === "in" ? "user" : "assistant", content: m.body.slice(0, 1500) }));
 };
 
-const callGroq = async (messages) => {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// toolChoice "none" asks for a plain-text answer from what's already in the chat.
+const requestGroq = async (model, messages, toolChoice) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -278,27 +289,75 @@ const callGroq = async (messages) => {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: GROQ_MODEL,
+        model,
         messages,
         tools: TOOLS,
-        tool_choice: "auto",
+        tool_choice: toolChoice,
         temperature: 0.4,
         max_tokens: 700
       }),
       signal: controller.signal
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data?.error?.message || `Groq API error ${response.status}`);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data?.error?.message || `Groq API error ${response.status}`);
+      error.status = response.status;
+      error.code = data?.error?.code;
+      const wait = /try again in ([\d.]+)(ms|s)/i.exec(error.message);
+      if (wait) error.retryAfterMs = Number(wait[1]) * (wait[2].toLowerCase() === "ms" ? 1 : 1000);
+      throw error;
+    }
     return data.choices?.[0]?.message;
   } finally {
     clearTimeout(timer);
   }
 };
 
+// Retries the hiccups that are usually gone on a second try: a malformed tool
+// call from the model, rate limits, Groq 5xx and timeouts. A rate-limited model
+// is skipped for the next one; if every model is limited, wait once and retry.
+const callGroq = async (messages, toolChoice = "auto") => {
+  let lastError;
+  let shortestWait = Infinity;
+  let rateLimited = false;
+  for (const model of MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await requestGroq(model, messages, toolChoice);
+      } catch (error) {
+        lastError = error;
+        // A model this key can't use (removed or not enabled) — just skip it.
+        if (error.status === 404 || /model_not_found|decommissioned/i.test(error.code || "")) {
+          console.warn(`WhatsApp AI: model ${model} unavailable, skipping`);
+          break;
+        }
+        if (error.status === 429) {
+          rateLimited = true;
+          shortestWait = Math.min(shortestWait, error.retryAfterMs ?? 3000);
+          break; // try the next model straight away
+        }
+        const retryable = error.code === "tool_use_failed" || error.status >= 500 || error.name === "AbortError";
+        if (!retryable) throw error;
+        console.warn(`WhatsApp AI: ${model} attempt ${attempt + 1} failed (${error.code || error.status || error.name})`);
+      }
+    }
+  }
+
+  if (rateLimited && shortestWait <= MAX_RATE_LIMIT_WAIT_MS) {
+    console.warn(`WhatsApp AI: all models rate limited, waiting ${Math.ceil(shortestWait)}ms`);
+    await sleep(shortestWait + 250);
+    return requestGroq(MODELS[0], messages, toolChoice);
+  }
+  throw lastError;
+};
+
 // WhatsApp uses *bold* / _italic_ / ~strike~, not Markdown.
 const toWhatsappFormat = (text) =>
   text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "") // some models print their reasoning
+
     .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/\*\*/g, "*")
     .replace(/__(.+?)__/g, "_$1_")
     .replace(/~~(.+?)~~/g, "~$1~")
     .replace(/^#{1,6}\s+/gm, "")
@@ -324,8 +383,15 @@ const generateReply = async ({ conversation, customerName, phone }) => {
     const messages = [{ role: "system", content: system }, ...history];
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const message = await callGroq(messages);
-      if (!message) return null;
+      let message;
+      try {
+        message = await callGroq(messages);
+      } catch (error) {
+        // Tools keep failing — answer from the offers/context we already have.
+        if (error.code !== "tool_use_failed") throw error;
+        break;
+      }
+      if (!message) break;
       if (!message.tool_calls?.length) {
         const text = toWhatsappFormat(message.content || "");
         return text || null;
@@ -344,7 +410,12 @@ const generateReply = async ({ conversation, customerName, phone }) => {
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       }
     }
-    return null;
+
+    // Out of tool rounds (or tools failing): get a plain answer rather than
+    // falling back to the "didn't understand" menu.
+    const final = await callGroq(messages, "none");
+    const text = toWhatsappFormat(final?.content || "");
+    return text || null;
   } catch (error) {
     console.error("WhatsApp AI reply error:", error.message);
     return null;

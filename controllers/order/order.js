@@ -520,14 +520,20 @@ exports.createOrder = async (req, res) => {
     let cashOnDelivery = finalAmount;
     let paymentStatus = "pending";
 
+    // Wallet covers the whole bill → no gateway is involved and the order is
+    // placed right here, so the wallet must be charged here too (online
+    // orders otherwise charge it only after the gateway payment succeeds).
+    const paidFullyByWallet = useWallet && walletDeduction > 0 && roundMoney(finalAmount - walletDeduction) <= 0;
+
     if (useWallet && walletDeduction > 0) {
       cashOnDelivery = finalAmount - walletDeduction;
 
-      if (paymentMethod === "cod") {
+      if (paymentMethod === "cod" || paidFullyByWallet) {
         walletUser.wallet = parseFloat((walletBalance - walletDeduction).toFixed(2));
         await walletUser.save({ session });
 
-        if (cashOnDelivery === 0) {
+        if (paidFullyByWallet) {
+          cashOnDelivery = 0;
           paymentStatus = "paid";
         }
       }
@@ -740,6 +746,8 @@ exports.createOrder = async (req, res) => {
       paymentStatus,
       walletDeduction,
       cashOnDelivery,
+      // Paid in full from the wallet: confirmed straight away, like a paid online order.
+      ...(paidFullyByWallet && { status: "confirmed", paidAt: new Date() }),
       seller: primarySeller,
       orderScratchCard,
       scratchGifts,
