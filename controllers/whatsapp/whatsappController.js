@@ -5,6 +5,7 @@ const WhatsappOrder = require("../../models/whatsappOrder");
 const AppConfig = require("../../models/appConfig");
 const Coupon = require("../../models/coupon");
 const whatsappService = require("../../services/whatsappService");
+const whatsappAi = require("../../services/whatsappAiService");
 const { findOrCreateConversation, recordMessage, recordStatusUpdate } = require("../../services/whatsappConversationService");
 const { calculateOrderPricing } = require("../../utils/orderPricing");
 const { getActiveDiscounts, getEffectivePrice } = require("../../utils/discountHelper");
@@ -497,7 +498,25 @@ exports.receiveWebhook = async (req, res) => {
         return;
       }
 
-      // Unknown message — show 3 helpful options.
+      // Free-text question ("250 gm free kaise milega?") — let the AI answer
+      // it with live offers/prices, keeping the catalogue and offers one tap away.
+      const aiReply = await whatsappAi.generateReply({ conversation, customerName: profileName, phone: from });
+      if (aiReply) {
+        const quickActions = [
+          { id: "browse_catalog", title: "🛒 View Catalogue" },
+          { id: "see_offers", title: "🎉 See Offers" }
+        ];
+        // Interactive message bodies are capped at 1024 characters.
+        if (aiReply.length <= 1024) {
+          await whatsappService.sendButtons(from, aiReply, quickActions);
+        } else {
+          await whatsappService.sendText(from, aiReply.slice(0, 4000));
+          await whatsappService.sendButtons(from, "Order karne ke liye 👇", quickActions);
+        }
+        return;
+      }
+
+      // AI unavailable — show 3 helpful options.
       await whatsappService.sendButtons(
         from,
         "Sorry, is message ko samajh nahi paaya 🙏\n\nNeeche se choose karein:",
