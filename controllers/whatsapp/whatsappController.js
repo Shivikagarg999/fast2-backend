@@ -391,6 +391,7 @@ const handleRestart = async (from) => {
 exports.receiveWebhook = async (req, res) => {
   res.sendStatus(200);
 
+  let replyTo = null;
   try {
     const entry = req.body?.entry?.[0];
     const change = entry?.changes?.[0];
@@ -410,6 +411,7 @@ exports.receiveWebhook = async (req, res) => {
     const message = value?.messages?.[0];
     if (!message) return;
     const from = message.from;
+    replyTo = from;
     const profileName = value?.contacts?.[0]?.profile?.name;
 
     const conversation = await findOrCreateConversation(from, profileName);
@@ -528,7 +530,20 @@ exports.receiveWebhook = async (req, res) => {
       );
     }
   } catch (error) {
-    console.error("WhatsApp webhook processing error:", error.message);
+    console.error("WhatsApp webhook processing error:", error.stack || error.message);
+    // Never leave a customer waiting in silence.
+    if (replyTo) {
+      await whatsappService
+        .sendButtons(
+          replyTo,
+          "Sorry 🙏 abhi aapka message process karne me dikkat aa gayi. Dobara bhejein, ya *Restart* dabake naya order shuru karein.",
+          [
+            { id: "restart_convo", title: "🔄 Restart" },
+            { id: "browse_catalog", title: "🛒 View Catalogue" }
+          ]
+        )
+        .catch(() => {});
+    }
   }
 };
 
@@ -694,6 +709,96 @@ const markOrderUndeliverable = async (whatsappOrder, shippingAddress, pinCode, n
   );
 };
 
+const isDistanceError = (error) => /Delivery not available at this distance/i.test(error?.message || "");
+
+const loadPricingProducts = (items) =>
+  Product.find({ _id: { $in: items.map((i) => i.product) } })
+    .populate("seller")
+    .populate("shop")
+    .populate("category");
+
+// Shops only deliver within their delivery-slab range. Works out which cart
+// items come from a shop that is too far from the customer, so the flow can
+// say so instead of failing silently at the billing step.
+const findOutOfRangeItems = async (items, lat, lng) => {
+  if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return [];
+  const products = await loadPricingProducts(items);
+  const price = (subset) =>
+    calculateOrderPricing({
+      items: subset,
+      products: products.filter((p) => subset.some((i) => i.product.toString() === p._id.toString())),
+      paymentMethod: "cod",
+      customerLat: lat,
+      customerLng: lng
+    });
+
+  try {
+    await price(items);
+    return [];
+  } catch (error) {
+    if (!isDistanceError(error)) throw error;
+  }
+
+  const outOfRange = [];
+  for (const item of items) {
+    try {
+      await price([item]);
+    } catch (error) {
+      if (isDistanceError(error)) outOfRange.push(item);
+    }
+  }
+  return outOfRange;
+};
+
+// Drops items that can't reach this customer: products deleted / switched off /
+// out of stock since they were added, and products whose shop is too far away.
+// Tells the customer plainly what was removed and why. Returns false (and
+// closes the order) when nothing deliverable is left.
+const dropOutOfRangeItems = async (whatsappOrder, lat, lng, pinCode) => {
+  const ids = whatsappOrder.items.map((i) => i.product);
+  const live = await Product.find({ _id: { $in: ids }, isActive: { $ne: false } }).select("name stockStatus").lean();
+  const liveMap = new Map(live.map((p) => [p._id.toString(), p]));
+  const unavailable = whatsappOrder.items.filter((i) => {
+    const product = liveMap.get(i.product.toString());
+    return !product || product.stockStatus === "out-of-stock";
+  });
+  const stillListed = whatsappOrder.items.filter((i) => !unavailable.includes(i));
+  const tooFar = stillListed.length ? await findOutOfRangeItems(stillListed, lat, lng) : [];
+  if (!unavailable.length && !tooFar.length) return true;
+
+  const nameOf = (i) => liveMap.get(i.product.toString())?.name || "ek item jo ab available nahi hai";
+  const removed = new Set([...unavailable, ...tooFar]);
+  const remaining = whatsappOrder.items.filter((i) => !removed.has(i));
+
+  const reasons = [];
+  if (tooFar.length) {
+    reasons.push(`🚫 *Aapke area (pincode ${pinCode}) me inki delivery possible nahi hai* — ye jis shop se aate hain wo aapse bahut door hai:\n${tooFar.map((i) => `• ${nameOf(i)}`).join("\n")}`);
+  }
+  if (unavailable.length) {
+    reasons.push(`❌ Ye ab available nahi hain:\n${unavailable.map((i) => `• ${nameOf(i)}`).join("\n")}`);
+  }
+
+  if (!remaining.length) {
+    whatsappOrder.status = "undeliverable";
+    await whatsappOrder.save();
+    await whatsappService.sendButtons(
+      whatsappOrder.whatsappPhone,
+      `Sorry 🙏 ye order place nahi ho sakta.\n\n${reasons.join("\n\n")}\n\nYe order cancel kar diya hai. Aapke area me jo products deliver hote hain, wo catalogue me dekhein 👇`,
+      [{ id: "browse_catalog", title: "🛒 View Catalogue" }]
+    );
+    return false;
+  }
+
+  whatsappOrder.items = remaining;
+  whatsappOrder.subtotal = remaining.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  await whatsappOrder.save();
+  await whatsappService.sendText(
+    whatsappOrder.whatsappPhone,
+    `Note 🙏 kuch items cart se hata diye:\n\n${reasons.join("\n\n")}\n\n✅ Baaki order jo deliver hoga:\n${(await buildItemLines(remaining)).text}`
+  );
+  return true;
+};
+
 // Customer replied with their 6-digit pincode — check if every product in the
 // cart can be delivered there. If yes, resolve coordinates (and city/state)
 // and ask for their name; otherwise tell them it's not deliverable.
@@ -714,6 +819,10 @@ const handlePincodeReply = async (whatsappOrder, text) => {
   }
 
   const coords = await resolvePincode(pinCode);
+  if (!(await dropOutOfRangeItems(whatsappOrder, coords?.lat, coords?.lng, pinCode))) {
+    return;
+  }
+
   whatsappOrder.shippingAddress = {
     pinCode,
     ...(coords?.city && { city: coords.city }),
@@ -801,19 +910,32 @@ const handleAddressReply = async (whatsappOrder, text) => {
 
   whatsappOrder.shippingAddress = shippingAddress;
 
-  const products = await Product.find({ _id: { $in: whatsappOrder.items.map((i) => i.product) } })
-    .populate("seller")
-    .populate("shop")
-    .populate("category");
+  // The pincode step already checks this, but the pincode may have changed
+  // here or its coordinates may not have resolved back then.
+  if (!(await dropOutOfRangeItems(whatsappOrder, coords?.lat, coords?.lng, parsed.pinCode))) {
+    return;
+  }
 
-  const pricing = await calculateOrderPricing({
-    items: whatsappOrder.items,
-    products,
-    paymentMethod: "cod",
-    userId: whatsappOrder.user,
-    customerLat: coords?.lat,
-    customerLng: coords?.lng
-  });
+  let pricing;
+  try {
+    pricing = await calculateOrderPricing({
+      items: whatsappOrder.items,
+      products: await loadPricingProducts(whatsappOrder.items),
+      paymentMethod: "cod",
+      userId: whatsappOrder.user,
+      customerLat: coords?.lat,
+      customerLng: coords?.lng
+    });
+  } catch (error) {
+    // Never leave the customer waiting with no reply.
+    console.error(`WhatsApp order ${whatsappOrder._id} pricing failed:`, error.message);
+    await whatsappService.sendButtons(
+      whatsappOrder.whatsappPhone,
+      "Sorry 🙏 aapka bill banane me dikkat aa gayi. Thodi der baad dobara try karein, ya *restart* likh kar naya order shuru karein.",
+      [{ id: "restart_convo", title: "🔄 Restart" }]
+    );
+    return;
+  }
 
   whatsappOrder.subtotal = pricing.subtotal;
   whatsappOrder.deliveryCharges = pricing.deliveryCharges;
