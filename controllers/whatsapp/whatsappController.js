@@ -10,6 +10,7 @@ const { findOrCreateConversation, recordMessage, recordStatusUpdate } = require(
 const { calculateOrderPricing } = require("../../utils/orderPricing");
 const { getActiveDiscounts, getEffectivePrice } = require("../../utils/discountHelper");
 const { resolvePincode } = require("../../utils/mapbox");
+const { resolveCustomerLocation, findUndeliverableProducts } = require("../../utils/shopDelivery");
 const Razorpay = require("razorpay");
 
 const razorpay = new Razorpay({
@@ -220,29 +221,6 @@ const buildOrderConfirmedMessage = (order, paymentLabel) => {
     `Thank you for shopping with us!\n\n` +
     `💚 *GMKart.com – Shop Smart. Save More.*`
   );
-};
-
-// Mirrors the web/app checkout's per-product serviceablePincodes check —
-// an empty list on a product means it ships everywhere.
-const checkServiceability = async (items, pinCode) => {
-  const productIds = items.map((i) => i.product);
-  const products = await Product.find({ _id: { $in: productIds } }).select("name serviceablePincodes").lean();
-  const productMap = new Map(products.map((p) => [p._id.toString(), p]));
-
-  const normalizedPin = String(pinCode || "").trim();
-  const nonServiceableNames = [];
-  for (const item of items) {
-    const product = productMap.get(item.product.toString());
-    if (!product) continue;
-    if (
-      product.serviceablePincodes?.length &&
-      !product.serviceablePincodes.some((p) => String(p).trim() === normalizedPin)
-    ) {
-      nonServiceableNames.push(product.name);
-    }
-  }
-
-  return { serviceable: nonServiceableNames.length === 0, nonServiceableNames };
 };
 
 exports.verifyWebhook = (req, res) => {
@@ -698,56 +676,24 @@ const handleCouponReply = async (whatsappOrder, text) => {
   await promptPaymentMethod(whatsappOrder);
 };
 
-const markOrderUndeliverable = async (whatsappOrder, shippingAddress, pinCode, nonServiceableNames) => {
-  whatsappOrder.shippingAddress = shippingAddress;
-  whatsappOrder.status = "undeliverable";
-  await whatsappOrder.save();
-  await whatsappService.sendText(
-    whatsappOrder.whatsappPhone,
-    `Sorry, these product(s) are not deliverable to pincode ${pinCode}: ${nonServiceableNames.join(", ")}.\n\n` +
-      `This order has been cancelled — feel free to browse the catalog again for items we can deliver to you.`
-  );
-};
-
-const isDistanceError = (error) => /Delivery not available at this distance/i.test(error?.message || "");
-
 const loadPricingProducts = (items) =>
   Product.find({ _id: { $in: items.map((i) => i.product) } })
     .populate("seller")
     .populate("shop")
     .populate("category");
 
-// Shops only deliver within their delivery-slab range. Works out which cart
-// items come from a shop that is too far from the customer, so the flow can
-// say so instead of failing silently at the billing step.
-const findOutOfRangeItems = async (items, lat, lng) => {
-  if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return [];
-  const products = await loadPricingProducts(items);
-  const price = (subset) =>
-    calculateOrderPricing({
-      items: subset,
-      products: products.filter((p) => subset.some((i) => i.product.toString() === p._id.toString())),
-      paymentMethod: "cod",
-      customerLat: lat,
-      customerLng: lng
-    });
-
-  try {
-    await price(items);
-    return [];
-  } catch (error) {
-    if (!isDistanceError(error)) throw error;
-  }
-
-  const outOfRange = [];
-  for (const item of items) {
-    try {
-      await price([item]);
-    } catch (error) {
-      if (isDistanceError(error)) outOfRange.push(item);
-    }
-  }
-  return outOfRange;
+// Delivery depends only on how far each product's shop is from the customer
+// (same rule as web/app checkout). Returns the cart items that can't reach them.
+const findOutOfRangeItems = async (items, lat, lng, pinCode) => {
+  const location = await resolveCustomerLocation({ lat, lng, pincode: pinCode });
+  if (!location) return [];
+  const products = await Product.find({ _id: { $in: items.map((i) => i.product) } })
+    .select("name shop seller")
+    .lean();
+  const blocked = new Set(
+    (await findUndeliverableProducts(products, location)).map(({ product }) => product._id.toString())
+  );
+  return items.filter((i) => blocked.has(i.product.toString()));
 };
 
 // Drops items that can't reach this customer: products deleted / switched off /
@@ -763,7 +709,7 @@ const dropOutOfRangeItems = async (whatsappOrder, lat, lng, pinCode) => {
     return !product || product.stockStatus === "out-of-stock";
   });
   const stillListed = whatsappOrder.items.filter((i) => !unavailable.includes(i));
-  const tooFar = stillListed.length ? await findOutOfRangeItems(stillListed, lat, lng) : [];
+  const tooFar = stillListed.length ? await findOutOfRangeItems(stillListed, lat, lng, pinCode) : [];
   if (!unavailable.length && !tooFar.length) return true;
 
   const nameOf = (i) => liveMap.get(i.product.toString())?.name || "ek item jo ab available nahi hai";
@@ -809,12 +755,6 @@ const handlePincodeReply = async (whatsappOrder, text) => {
       whatsappOrder.whatsappPhone,
       `I couldn't find a valid 6-digit pincode.\n\n${PINCODE_PROMPT}\n\n_(Or reply *restart* to start over.)_`
     );
-    return;
-  }
-
-  const { serviceable, nonServiceableNames } = await checkServiceability(whatsappOrder.items, pinCode);
-  if (!serviceable) {
-    await markOrderUndeliverable(whatsappOrder, { pinCode }, pinCode, nonServiceableNames);
     return;
   }
 
@@ -877,18 +817,6 @@ const handleAddressReply = async (whatsappOrder, text) => {
 
   const savedPin = whatsappOrder.shippingAddress?.pinCode;
   const pinChanged = parsed.pinCode !== savedPin;
-  if (pinChanged) {
-    const { serviceable, nonServiceableNames } = await checkServiceability(whatsappOrder.items, parsed.pinCode);
-    if (!serviceable) {
-      await markOrderUndeliverable(
-        whatsappOrder,
-        { ...parsed, phone: normalizeWaPhone(whatsappOrder.whatsappPhone) },
-        parsed.pinCode,
-        nonServiceableNames
-      );
-      return;
-    }
-  }
 
   // Reuse coordinates already resolved at the pincode step unless the customer
   // sent a different pincode or the earlier lookup missed.

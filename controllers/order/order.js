@@ -7,6 +7,7 @@ const Coupon = require('../../models/coupon');
 const OnlinePaymentIntent = require('../../models/onlinePaymentIntent');
 const mongoose = require('mongoose');
 const Razorpay = require('razorpay');
+const { resolveCustomerLocation, findUndeliverableProducts } = require('../../utils/shopDelivery');
 const imagekit = require('../../utils/imagekit');
 const Shop = require('../../models/shop');
 const PaymentSettings = require('../../models/paymentSettings');
@@ -410,20 +411,28 @@ exports.createOrder = async (req, res) => {
         });
       }
 
-      if (product.serviceablePincodes && product.serviceablePincodes.length > 0) {
-        const isServiceable = product.serviceablePincodes.some(pincode =>
-          pincode.toString().trim() === shippingPincode.toString().trim()
-        );
+    }
 
-        if (!isServiceable) {
-          nonServiceableProducts.push({
-            productId: product._id,
-            productName: product.name,
-            serviceablePincodes: product.serviceablePincodes,
-            requestedPincode: shippingPincode
-          });
-        }
-      }
+    // Deliverable only if the product's shop is within delivery range of the customer.
+    const customerLocation = await resolveCustomerLocation({
+      lat: shippingAddress.lat,
+      lng: shippingAddress.lng,
+      pincode: shippingPincode
+    });
+    if (!customerLocation) {
+      console.warn(`[checkout] Could not locate pincode ${shippingPincode}; skipping shop distance check`);
+    }
+    const undeliverable = await findUndeliverableProducts(products, customerLocation);
+    for (const { product, reason, shopName, distanceKm, radiusKm } of undeliverable) {
+      nonServiceableProducts.push({
+        productId: product._id,
+        productName: product.name,
+        shopName,
+        reason,
+        distanceKm,
+        radiusKm,
+        requestedPincode: shippingPincode
+      });
     }
 
     if (nonServiceableProducts.length > 0) {
@@ -431,7 +440,7 @@ exports.createOrder = async (req, res) => {
       session.endSession();
       return res.status(400).json({
         success: false,
-        error: "Some products are not serviceable to your pincode",
+        error: `Delivery is not available at pincode ${shippingPincode} for: ${nonServiceableProducts.map(p => p.productName).join(', ')}`,
         nonServiceableProducts,
         shippingPincode
       });
@@ -490,8 +499,8 @@ exports.createOrder = async (req, res) => {
         useWallet,
         userId,
         walletBalance,
-        customerLat: shippingAddress.lat,
-        customerLng: shippingAddress.lng,
+        customerLat: customerLocation?.lat,
+        customerLng: customerLocation?.lng,
         session
       });
     } catch (pricingError) {

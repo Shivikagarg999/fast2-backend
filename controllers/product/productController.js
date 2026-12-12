@@ -11,6 +11,8 @@ const imagekit = require('../../utils/imagekit');
 const fs = require('fs');
 const { getActiveDiscounts, applyDiscountToProduct } = require('../../utils/discountHelper');
 const { parseCsv } = require('../../utils/csvParser');
+const { getPincodeLocation } = require('../../utils/pincodeRadius');
+const { getDeliveryRadiusKm } = require('../../utils/shopDelivery');
 
 const getNearbyShopProductFilter = async (latitude, longitude) => {
   if (latitude === undefined || longitude === undefined || latitude === '' || longitude === '') {
@@ -26,8 +28,8 @@ const getNearbyShopProductFilter = async (latitude, longitude) => {
     throw error;
   }
 
-  const config = await AppConfig.findOne({ app: 'customer' }).select('productServiceRadiusKm').lean();
-  const serviceRadiusKm = config?.productServiceRadiusKm || 5;
+  // Same range checkout enforces: the farthest delivery slab.
+  const serviceRadiusKm = await getDeliveryRadiusKm();
   const shops = await Shop.find({
     isActive: true,
     isOpen: true,
@@ -898,12 +900,17 @@ const getProductsAdmin = async (req, res) => {
     }
 
     if (pincode) {
-      filter.$or = [
-        { 'delivery.availablePincodes': pincode },
-        { serviceablePincodes: pincode },
-        { 'delivery.availablePincodes': { $in: [pincode.substring(0, 3)] } },
-        { serviceablePincodes: { $in: [pincode.substring(0, 3)] } }
-      ];
+      // Only products whose shop is within delivery range of this pincode.
+      const location = await getPincodeLocation(pincode);
+      if (!location) {
+        return res.json({
+          products: [],
+          message: 'Pincode not found',
+          pagination: { currentPage: parseInt(page), totalPages: 0, totalProducts: 0, hasNext: false, hasPrev: false }
+        });
+      }
+      const { productFilter } = await getNearbyShopProductFilter(location.lat, location.lng);
+      filter.$and = [...(filter.$and || []), productFilter];
     }
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
@@ -950,27 +957,31 @@ const getProductsByPincode = async (req, res) => {
       return res.status(400).json({ message: 'Pincode is required' });
     }
 
-    const filter = {
-      isActive: true,
-      $or: [
-        { 'delivery.availablePincodes': pincode },
-        { serviceablePincodes: pincode },
-        { 'delivery.availablePincodes': { $in: [pincode.substring(0, 3)] } },
-        { serviceablePincodes: { $in: [pincode.substring(0, 3)] } }
-      ]
-    };
+    // Only products whose shop is within delivery range of this pincode.
+    const location = await getPincodeLocation(pincode);
+    if (!location) {
+      return res.json({
+        products: [],
+        pincode,
+        message: 'Pincode not found',
+        pagination: { currentPage: parseInt(page), totalPages: 0, totalProducts: 0, hasNext: false, hasPrev: false }
+      });
+    }
+    const { productFilter } = await getNearbyShopProductFilter(location.lat, location.lng);
+    const filter = { isActive: true, $and: [productFilter] };
 
     if (category) {
       filter.category = category;
     }
 
     if (search) {
-      filter.$or = [
-        ...filter.$or,
-        { name: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { brand: { $regex: search, $options: 'i' } }
-      ];
+      filter.$and.push({
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { description: { $regex: search, $options: 'i' } },
+          { brand: { $regex: search, $options: 'i' } }
+        ]
+      });
     }
 
     const skip = (parseInt(page) - 1) * parseInt(limit);

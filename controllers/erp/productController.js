@@ -725,7 +725,7 @@ exports.bulkAction = async (req, res) => {
 const CSV_COLUMNS = [
   'name', 'description', 'brand', 'category', 'subcategory', 'price', 'oldPrice',
   'discountPercentage', 'quantity', 'unit', 'unitValue', 'hsnCode', 'gstPercent',
-  'tags', 'minOrderQuantity', 'maxOrderQuantity', 'serviceablePincodes', 'barcode',
+  'tags', 'minOrderQuantity', 'maxOrderQuantity', 'barcode',
 ];
 
 function parseCsvLine(line) {
