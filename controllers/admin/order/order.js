@@ -377,6 +377,36 @@ const assignDriver = async (req, res) => {
       }
     }
 
+    if (["delivered", "cancelled"].includes(order.status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Order is already ${order.status}`
+      });
+    }
+
+    const { releaseDriverFromOrder } = require("../../../utils/driverAssignment");
+    const previousDriverId = order.driver ? order.driver.toString() : null;
+    const previousStatus = order.status;
+
+    if (driverId !== null) {
+      // Same as the driver tapping Accept: the order moves to "accepted" so it
+      // shows in that driver's app, and the payout is fixed now.
+      if (["pending", "confirmed"].includes(order.status)) {
+        order.status = "accepted";
+      }
+      if (previousDriverId !== String(driverId) || order.driverPayout == null) {
+        const { calculateDriverPayout, getOrderDistanceKm } = require("../../../utils/driverEarning");
+        await order.populate({ path: "seller", select: "shop", populate: { path: "shop", select: "address" } });
+        order.driverPayoutDistanceKm = getOrderDistanceKm(order);
+        order.driverPayout = await calculateDriverPayout(order.driverPayoutDistanceKm);
+      }
+    } else if (order.status === "accepted") {
+      // Unassigned before pickup: back in the pool for drivers to accept.
+      order.status = order.paymentMethod === "online" && order.paymentStatus === "paid" ? "confirmed" : "pending";
+      order.driverPayout = null;
+      order.driverPayoutDistanceKm = null;
+    }
+
     order.driver = driverId;
     order.driverAssignedAt = driverId === null ? null : new Date();
     if (req.admin?._id) {
@@ -393,6 +423,36 @@ const assignDriver = async (req, res) => {
     ];
 
     await order.save();
+
+    // The old driver is free again; the new one is now busy with this order.
+    if (previousDriverId && previousDriverId !== String(driverId)) {
+      await releaseDriverFromOrder(previousDriverId, order._id);
+    }
+    if (driverId !== null) {
+      await Driver.updateOne(
+        { _id: driverId },
+        { $set: { "workInfo.currentOrder": order._id, "workInfo.availability": "on-delivery" } }
+      );
+      try {
+        const { emitOrderTaken } = require("../../../socketManager");
+        emitOrderTaken(driverId, order._id, order.orderId); // stop it ringing on other phones
+      } catch (_) {}
+    }
+
+    if (order.status !== previousStatus) {
+      try {
+        const { recordOrderTimeline } = require("../../../utils/erpHooks");
+        await recordOrderTimeline({
+          orderId: order._id,
+          status: order.status,
+          previousStatus,
+          changedBy: { role: "admin", id: req.admin?._id || null, name: req.admin?.name || "Admin" },
+          note: driverId === null ? "Driver unassigned by admin" : "Driver assigned by admin",
+        });
+      } catch (erpErr) {
+        console.error("ERP hook error (admin assign driver):", erpErr.message);
+      }
+    }
 
     const updatedOrder = await Order.findById(order._id)
       .populate("user", "name email phone")

@@ -26,6 +26,9 @@ const whatsappOrderSchema = new mongoose.Schema(
     couponFreebieRule: { type: mongoose.Schema.Types.Mixed, default: null },
     razorpayPaymentLinkId: { type: String, unique: true, sparse: true },
     paymentLinkUrl: { type: String },
+    // UPI QR sent alongside the payment link (single use, fixed amount, expires)
+    razorpayQrCodeId: { type: String, unique: true, sparse: true },
+    qrCodeImageUrl: { type: String },
     shippingAddress: {
       name: { type: String },
       addressLine: { type: String },

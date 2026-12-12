@@ -106,6 +106,10 @@ exports.sendPaymentLink = (to, bill, paymentLinkUrl) => {
   return send({ to, type: "text", text: { body } }, { logBody: body });
 };
 
+// Image by public URL, no caption (e.g. the UPI QR sent after the payment link).
+exports.sendImage = (to, imageUrl, logBody = "[image]") =>
+  send({ to, type: "image", image: { link: imageUrl } }, { logBody });
+
 // ─── Message templates (needed to message a customer outside the 24-hour
 // window, or for anything business-initiated — marketing, reminders, etc.) ──
 

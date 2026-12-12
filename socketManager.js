@@ -177,7 +177,9 @@ exports.init = (httpServer) => {
                 const since = new Date(Date.now() - 30 * 60 * 1000);
 
                 const orderFilter = {
-                    status: 'pending',
+                    // COD orders start "pending", paid online orders "confirmed"
+                    status: { $in: ['pending', 'confirmed'] },
+                    $nor: [{ paymentMethod: 'online', paymentStatus: { $ne: 'paid' } }],
                     driver: null,
                     createdAt: { $gte: since },
                     declinedByDrivers: { $ne: driverId },

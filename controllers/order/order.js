@@ -1236,6 +1236,10 @@ exports.razorpayWebhook = async (req, res) => {
       const { handleWhatsappPaymentLinkPaid } = require('../whatsapp/whatsappController');
       await handleWhatsappPaymentLinkPaid(payload.payment_link.entity, payload.payment.entity);
     }
+    else if (event === 'qr_code.credited') {
+      const { handleWhatsappQrPaid } = require('../whatsapp/whatsappController');
+      await handleWhatsappQrPaid(payload.qr_code?.entity, payload.payment?.entity);
+    }
     else {
       console.log(`Unhandled webhook event: ${event}`);
     }
@@ -1248,6 +1252,14 @@ exports.razorpayWebhook = async (req, res) => {
 };
 
 const handlePaymentCaptured = async (payment) => {
+  // UPI QR payments (WhatsApp orders) have no Razorpay order. Without this,
+  // { razorpayOrderId: null } below would match any order that has none — e.g.
+  // a COD order — and wrongly mark it paid. Those are handled by qr_code.credited.
+  if (!payment?.order_id) {
+    console.log(`payment.captured ${payment?.id} has no order_id — skipped (QR / non-order payment)`);
+    return;
+  }
+
   const session = await mongoose.startSession();
   session.startTransaction();
 
@@ -1312,6 +1324,12 @@ const handlePaymentCaptured = async (payment) => {
 };
 
 const handlePaymentFailed = async (payment) => {
+  // Same guard as handlePaymentCaptured: a payment with no Razorpay order (UPI QR)
+  // would otherwise match — and cancel — any order without a razorpayOrderId.
+  if (!payment?.order_id) {
+    console.log(`payment.failed ${payment?.id} has no order_id — skipped (QR / non-order payment)`);
+    return;
+  }
   try {
     const order = await Order.findOneAndUpdate(
       { razorpayOrderId: payment.order_id },

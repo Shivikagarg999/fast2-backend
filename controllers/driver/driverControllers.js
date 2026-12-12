@@ -9,6 +9,13 @@ const { emitOrderTaken, serverLog, getIo } = require("../../socketManager");
 const { formatOrderAmounts, formatOrdersAmounts } = require("../../utils/orderAmounts");
 const { calculateDriverPayout, getOrderDistanceKm, getDriverPayoutSlabs, payoutFromSlabsOrDistance } = require("../../utils/driverEarning");
 
+// Orders a driver can pick up: COD orders start "pending"; paid online orders
+// start "confirmed". An online order that hasn't been paid isn't ready yet.
+const ACCEPTABLE_STATUSES = ["pending", "confirmed"];
+const isReadyForDriver = (order) =>
+  ACCEPTABLE_STATUSES.includes(order.status) &&
+  !(order.paymentMethod === "online" && order.paymentStatus !== "paid");
+
 const findOrderByIdOrCustomId = (orderId) => {
   const query = mongoose.Types.ObjectId.isValid(orderId)
     ? { $or: [{ _id: orderId }, { orderId }] }
@@ -28,7 +35,12 @@ exports.getPendingOrders = async (req, res) => {
 
     const hasValidLocation = driverLat && driverLng && driverLat !== 0 && driverLng !== 0;
 
-    const baseFilter = { status: { $in: ["pending", "confirmed"] }, driver: null };
+    const baseFilter = {
+      status: { $in: ACCEPTABLE_STATUSES },
+      driver: null,
+      // unpaid online orders aren't ready for pickup yet
+      $nor: [{ paymentMethod: "online", paymentStatus: { $ne: "paid" } }]
+    };
 
     if (hasValidLocation) {
       const deltaLat = 10 / 111;
@@ -162,28 +174,43 @@ exports.acceptOrder = async (req, res) => {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
 
-    if (order.status !== "pending") {
-      return res.status(400).json({ success: false, message: "Order is not available for acceptance" });
-    }
-
     if (order.driver) {
       return res.status(400).json({ success: false, message: "Order already assigned to another driver" });
     }
 
-    const prevAcceptStatus = order.status;
-    order.driver = driver._id;
-    order.status = "accepted";
-
-    if (!order.finalAmount) {
-      order.finalAmount = order.total;
+    if (!isReadyForDriver(order)) {
+      return res.status(400).json({ success: false, message: "Order is not available for acceptance" });
     }
+
+    const prevAcceptStatus = order.status;
 
     // Locked in now so later admin rate changes never affect what this driver
     // was already promised for this specific delivery.
-    order.driverPayoutDistanceKm = getOrderDistanceKm(order);
-    order.driverPayout = await calculateDriverPayout(order.driverPayoutDistanceKm);
+    const driverPayoutDistanceKm = getOrderDistanceKm(order);
+    const driverPayout = await calculateDriverPayout(driverPayoutDistanceKm);
 
-    await order.save();
+    // Claim the order atomically: if two drivers tap Accept together, only
+    // the first update matches (driver still null) and the other is refused.
+    const claimed = await Order.findOneAndUpdate(
+      { _id: order._id, driver: null, status: { $in: ACCEPTABLE_STATUSES } },
+      {
+        $set: {
+          driver: driver._id,
+          status: "accepted",
+          driverPayoutDistanceKm,
+          driverPayout,
+          ...(!order.finalAmount && { finalAmount: order.total })
+        }
+      },
+      { new: true }
+    );
+    if (!claimed) {
+      return res.status(409).json({ success: false, message: "Order already assigned to another driver" });
+    }
+    order.driver = claimed.driver;
+    order.status = claimed.status;
+    order.driverPayout = claimed.driverPayout;
+    order.driverPayoutDistanceKm = claimed.driverPayoutDistanceKm;
 
     try {
       const { recordOrderTimeline } = require('../../utils/erpHooks');
@@ -456,10 +483,19 @@ exports.markOrderDelivered = async (req, res) => {
     }
 
     const prevDeliverStatus = order.status;
-    order.status = "delivered";
-    order.paymentStatus = "paid";
-    order.deliveredAt = new Date();
-    await order.save();
+    // Only one request can move the order picked-up -> delivered, so a double
+    // tap can't credit the driver twice.
+    const delivered = await Order.findOneAndUpdate(
+      { _id: order._id, driver: driver._id, status: "picked-up", isSecretCodeVerified: true },
+      { $set: { status: "delivered", paymentStatus: "paid", deliveredAt: new Date() } },
+      { new: true }
+    );
+    if (!delivered) {
+      return res.status(409).json({ success: false, message: "Order was already marked delivered" });
+    }
+    order.status = delivered.status;
+    order.paymentStatus = delivered.paymentStatus;
+    order.deliveredAt = delivered.deliveredAt;
 
     try {
       const { recordOrderTimeline } = require('../../utils/erpHooks');
@@ -490,6 +526,14 @@ exports.markOrderDelivered = async (req, res) => {
     // Legacy orders accepted before driverPayout was tracked fall back to a
     // fresh calculation (best effort — distance may be unavailable).
     const deliveryEarning = order.driverPayout ?? await calculateDriverPayout(getOrderDistanceKm(order));
+    const alreadyCredited = await DriverEarning.findOne({ order: order._id, type: 'delivery' });
+    if (alreadyCredited) {
+      return res.status(200).json({
+        success: true,
+        message: "Order delivered successfully.",
+        data: { orderId: order._id, orderCustomId: order.orderId, status: order.status }
+      });
+    }
     const driverEarning = new DriverEarning({
       driver: driver._id,
       order: order._id,
@@ -504,17 +548,24 @@ exports.markOrderDelivered = async (req, res) => {
 
     await driverEarning.save();
 
-    driver.earnings = driver.earnings || {};
-    driver.earnings.totalEarnings = (driver.earnings.totalEarnings || 0) + deliveryEarning;
-    driver.earnings.currentBalance = (driver.earnings.currentBalance || 0) + deliveryEarning;
-    driver.earnings.pendingPayout = (driver.earnings.pendingPayout || 0) + deliveryEarning;
-    driver.earnings.todayEarnings = (driver.earnings.todayEarnings || 0) + deliveryEarning;
-    driver.deliveryStats = driver.deliveryStats || {};
-    driver.deliveryStats.totalOrders = (driver.deliveryStats.totalOrders || 0) + 1;
-    driver.deliveryStats.completedOrders = (driver.deliveryStats.completedOrders || 0) + 1;
-    driver.workInfo.currentOrder = null;
-    driver.workInfo.availability = "online";
-    await driver.save();
+    // Atomic increments, so concurrent writes to the driver can't lose money.
+    const updatedDriver = await Driver.findByIdAndUpdate(
+      driver._id,
+      {
+        $inc: {
+          'earnings.totalEarnings': deliveryEarning,
+          'earnings.currentBalance': deliveryEarning,
+          'earnings.pendingPayout': deliveryEarning,
+          'earnings.todayEarnings': deliveryEarning,
+          'deliveryStats.totalOrders': 1,
+          'deliveryStats.completedOrders': 1
+        }
+      },
+      { new: true }
+    );
+    // Free the driver (only if this was their current order).
+    await require('../../utils/driverAssignment').releaseDriverFromOrder(driver._id, order._id);
+    driver.earnings = updatedDriver?.earnings || driver.earnings;
 
     res.status(200).json({
       success: true,

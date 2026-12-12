@@ -22,7 +22,7 @@ const sweep = async () => {
   // want to re-scan ancient abandoned carts forever.
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const stuck = await WhatsappOrder.find({
-    razorpayPaymentLinkId: { $ne: null },
+    $or: [{ razorpayPaymentLinkId: { $ne: null } }, { razorpayQrCodeId: { $ne: null } }],
     order: null,
     status: { $nin: ['cod_confirmed', 'cancelled', 'undeliverable', 'expired', 'paid'] },
     createdAt: { $gte: since },
@@ -33,9 +33,26 @@ const sweep = async () => {
   if (!stuck.length) return;
 
   // Required lazily to avoid a circular require at module load.
-  const { handleWhatsappPaymentLinkPaid } = require('../controllers/whatsapp/whatsappController');
+  const { handleWhatsappPaymentLinkPaid, handleWhatsappQrPaid } = require('../controllers/whatsapp/whatsappController');
 
   for (const wo of stuck) {
+    // Paid by scanning the UPI QR?
+    if (wo.razorpayQrCodeId) {
+      try {
+        const { items = [] } = await razorpay.qrCode.fetchAllPayments(wo.razorpayQrCodeId);
+        const captured = items.find((p) => p.status === 'captured');
+        if (captured) {
+          const qr = await razorpay.qrCode.fetch(wo.razorpayQrCodeId);
+          await handleWhatsappQrPaid(qr, captured);
+          console.log(`[WA reconcile] Recovered QR-paid WhatsApp order ${wo._id} (${wo.whatsappPhone})`);
+          continue;
+        }
+      } catch (error) {
+        console.error(`[WA reconcile] QR check ${wo._id} failed: ${error?.error?.description || error.message}`);
+      }
+    }
+    if (!wo.razorpayPaymentLinkId) continue;
+
     try {
       const link = await razorpay.paymentLink.fetch(wo.razorpayPaymentLinkId);
       if (link.status !== 'paid') continue;

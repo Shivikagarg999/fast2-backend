@@ -1,5 +1,6 @@
 const Product = require("../../models/product");
 const User = require("../../models/user");
+const mongoose = require("mongoose");
 const Order = require("../../models/order");
 const WhatsappOrder = require("../../models/whatsappOrder");
 const AppConfig = require("../../models/appConfig");
@@ -899,6 +900,52 @@ const createPaymentLinkAndNotify = async (whatsappOrder) => {
     await buildFullBill(whatsappOrder),
     paymentLink.short_url
   );
+
+  await sendPaymentQr(whatsappOrder);
+};
+
+const QR_EXPIRY_MINUTES = Number(process.env.WHATSAPP_QR_EXPIRY_MINUTES) || 30;
+
+// A single-use UPI QR for the same amount, sent as an image right after the
+// link — for customers paying from another phone. Optional: if Razorpay QR
+// Codes isn't enabled on the account (or anything else fails), the link alone
+// still works, so this only logs.
+const sendPaymentQr = async (whatsappOrder) => {
+  try {
+    const qr = await razorpay.qrCode.create({
+      type: "upi_qr",
+      name: "GMKart",
+      usage: "single_use",
+      fixed_amount: true,
+      payment_amount: Math.round(whatsappOrder.finalAmount * 100), // paise
+      description: `GMKart WhatsApp order ${whatsappOrder._id}`,
+      close_by: Math.floor(Date.now() / 1000) + QR_EXPIRY_MINUTES * 60,
+      notes: { source: "whatsapp", whatsappOrderId: whatsappOrder._id.toString() }
+    });
+    whatsappOrder.razorpayQrCodeId = qr.id;
+    whatsappOrder.qrCodeImageUrl = qr.image_url;
+    await whatsappOrder.save();
+    await whatsappService.sendImage(whatsappOrder.whatsappPhone, qr.image_url, "[UPI QR code]");
+  } catch (error) {
+    const reason = error?.error?.description || error.message;
+    console.warn(`[WA QR] Skipped QR for WhatsappOrder ${whatsappOrder._id}: ${reason}`);
+  }
+};
+
+// Once one way of paying has gone through, switch the other off so the
+// customer can't pay twice.
+const closeOtherPaymentMethod = async (whatsappOrder, paidVia) => {
+  try {
+    if (paidVia === "link" && whatsappOrder.razorpayQrCodeId) {
+      await razorpay.qrCode.close(whatsappOrder.razorpayQrCodeId);
+    }
+    if (paidVia === "qr" && whatsappOrder.razorpayPaymentLinkId) {
+      await razorpay.paymentLink.cancel(whatsappOrder.razorpayPaymentLinkId);
+    }
+  } catch (error) {
+    // Already closed / expired / cancelled — nothing to do.
+    console.log(`[WA payment] Could not close the ${paidVia === "link" ? "QR" : "link"} for ${whatsappOrder._id}: ${error?.error?.description || error.message}`);
+  }
 };
 
 // Places the order immediately against the real Order collection, same as
@@ -979,50 +1026,81 @@ const createOrderForWhatsapp = async (whatsappOrder, { paymentMethod, paymentSta
   return order;
 };
 
-// ─── Called from the Razorpay payment_link.paid webhook ───────────────────
+// ─── Online payment received (payment link or UPI QR) ──────────────────────
 // Turns a paid WhatsApp cart into a real Order, same as any other checkout.
+// Safe to call repeatedly: Razorpay retries webhooks and the reconcile sweep
+// may also find the same payment.
+const completeWhatsappOnlinePayment = async (whatsappOrder, paymentEntity, paidVia) => {
+  const tag = `[WA ${paidVia} paid]`;
+  if (whatsappOrder.status === "paid" && whatsappOrder.order) {
+    const existing = await Order.findById(whatsappOrder.order).select("orderId razorpayPaymentId").lean();
+    if (paymentEntity?.id && existing?.razorpayPaymentId && existing.razorpayPaymentId !== paymentEntity.id) {
+      // Paid through both the link and the QR before either was closed.
+      console.error(
+        `${tag} DOUBLE PAYMENT for WhatsappOrder ${whatsappOrder._id} (order ${existing.orderId}): ` +
+        `kept ${existing.razorpayPaymentId}, refund ${paymentEntity.id} from the Razorpay dashboard`
+      );
+    } else {
+      console.log(`${tag} Order already created for WhatsappOrder ${whatsappOrder._id}`);
+    }
+    return;
+  }
+
+  const order = await createOrderForWhatsapp(whatsappOrder, {
+    paymentMethod: "online",
+    paymentStatus: "paid",
+    razorpayPaymentId: paymentEntity?.id
+  });
+
+  whatsappOrder.status = "paid";
+  whatsappOrder.order = order._id;
+  await whatsappOrder.save();
+
+  console.log(`${tag} Created Order ${order.orderId} from WhatsappOrder ${whatsappOrder._id}`);
+
+  await closeOtherPaymentMethod(whatsappOrder, paidVia);
+  await whatsappService.sendText(whatsappOrder.whatsappPhone, buildOrderConfirmedMessage(order, "Paid"));
+  await whatsappService.sendText(whatsappOrder.whatsappPhone, await buildFullBill(whatsappOrder));
+};
+
+// Finds the WhatsappOrder by the stored Razorpay id, falling back to the
+// whatsappOrderId we put in the entity's notes at creation.
+const findWhatsappOrderFor = async (idField, entity) => {
+  const byId = entity?.id ? await WhatsappOrder.findOne({ [idField]: entity.id }) : null;
+  if (byId) return byId;
+  const noteId = entity?.notes?.whatsappOrderId;
+  return noteId && mongoose.Types.ObjectId.isValid(noteId) ? WhatsappOrder.findById(noteId) : null;
+};
+
+// Razorpay payment_link.paid webhook (and the reconcile sweep).
 exports.handleWhatsappPaymentLinkPaid = async (paymentLinkEntity, paymentEntity) => {
   try {
-    const linkId = paymentLinkEntity?.id;
-    // The link's notes carry our own WhatsappOrder id (set at creation) — a
-    // reliable fallback if the stored razorpayPaymentLinkId ever fails to match
-    // (e.g. the id was never saved, or Meta/Razorpay changed the entity shape).
-    const noteWhatsappOrderId = paymentLinkEntity?.notes?.whatsappOrderId;
-
-    let whatsappOrder = linkId
-      ? await WhatsappOrder.findOne({ razorpayPaymentLinkId: linkId })
-      : null;
-    if (!whatsappOrder && noteWhatsappOrderId) {
-      whatsappOrder = await WhatsappOrder.findById(noteWhatsappOrderId);
-    }
-
+    const whatsappOrder = await findWhatsappOrderFor("razorpayPaymentLinkId", paymentLinkEntity);
     if (!whatsappOrder) {
-      console.warn(`[WA payment_link.paid] No WhatsappOrder matched (linkId=${linkId}, notesId=${noteWhatsappOrderId})`);
+      console.warn(`[WA link paid] No WhatsappOrder matched (linkId=${paymentLinkEntity?.id})`);
       return;
     }
-    // Already turned into a real Order by an earlier webhook delivery — Razorpay
-    // retries, so just acknowledge instead of creating a duplicate.
-    if (whatsappOrder.status === "paid" && whatsappOrder.order) {
-      console.log(`[WA payment_link.paid] Order already created for WhatsappOrder ${whatsappOrder._id}`);
-      return;
-    }
-
-    const order = await createOrderForWhatsapp(whatsappOrder, {
-      paymentMethod: "online",
-      paymentStatus: "paid",
-      razorpayPaymentId: paymentEntity?.id
-    });
-
-    whatsappOrder.status = "paid";
-    whatsappOrder.order = order._id;
-    await whatsappOrder.save();
-
-    console.log(`[WA payment_link.paid] Created Order ${order.orderId} from WhatsappOrder ${whatsappOrder._id}`);
-
-    await whatsappService.sendText(whatsappOrder.whatsappPhone, buildOrderConfirmedMessage(order, "Paid"));
-    await whatsappService.sendText(whatsappOrder.whatsappPhone, await buildFullBill(whatsappOrder));
+    await completeWhatsappOnlinePayment(whatsappOrder, paymentEntity, "link");
   } catch (error) {
     console.error("handleWhatsappPaymentLinkPaid error:", error.stack || error.message);
+  }
+};
+
+// Razorpay qr_code.credited webhook (and the reconcile sweep).
+exports.handleWhatsappQrPaid = async (qrEntity, paymentEntity) => {
+  try {
+    const whatsappOrder = await findWhatsappOrderFor("razorpayQrCodeId", qrEntity);
+    if (!whatsappOrder) {
+      console.warn(`[WA qr paid] No WhatsappOrder matched (qrId=${qrEntity?.id})`);
+      return;
+    }
+    if (paymentEntity?.status && paymentEntity.status !== "captured") {
+      console.warn(`[WA qr paid] Payment ${paymentEntity.id} is ${paymentEntity.status}, not captured — skipping`);
+      return;
+    }
+    await completeWhatsappOnlinePayment(whatsappOrder, paymentEntity, "qr");
+  } catch (error) {
+    console.error("handleWhatsappQrPaid error:", error.stack || error.message);
   }
 };
 

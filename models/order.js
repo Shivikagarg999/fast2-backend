@@ -552,4 +552,26 @@ orderSchema.index({ walletDeduction: 1 });
 orderSchema.index({ razorpayOrderId: 1 }, { sparse: true });
 orderSchema.index({ cashfreeOrderId: 1 }, { sparse: true });
 
+// When an order is cancelled or delivered — from anywhere (admin, seller
+// panel, ERP, driver app) — free its driver so they can take new orders.
+orderSchema.post("save", function (doc) {
+  if (!doc.driver) return;
+  require("../utils/driverAssignment").syncDriverForOrder(doc);
+});
+
+orderSchema.post(["findOneAndUpdate", "updateOne"], async function (result) {
+  const update = this.getUpdate() || {};
+  const status = update.status ?? update.$set?.status;
+  if (!status) return;
+  const { CLOSED_STATUSES, syncDriverForOrder } = require("../utils/driverAssignment");
+  if (!CLOSED_STATUSES.has(status)) return;
+  try {
+    // Re-read: the hook may have been given the pre-update document.
+    const order = await this.model.findOne(this.getQuery()).select("status driver").lean();
+    await syncDriverForOrder(order);
+  } catch (error) {
+    console.error("Order driver sync failed:", error.message);
+  }
+});
+
 module.exports = mongoose.model("Order", orderSchema);
