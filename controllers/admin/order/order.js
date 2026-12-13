@@ -2,6 +2,7 @@ const Order = require("../../../models/order");
 const Driver = require("../../../models/driver");
 const mongoose = require("mongoose");
 const { formatOrderAmounts, formatOrdersAmounts } = require("../../../utils/orderAmounts");
+const { buildAdminOrderFilter } = require("../../../utils/adminOrderFilters");
 
 const driverPopulate = {
   path: "driver",
@@ -12,15 +13,14 @@ const driverPopulate = {
 const downloadOrdersByStatusCSV = async (req, res) => {
   try {
     const { status } = req.query;
-
-    const filter = status ? { status } : {};
+    const { filter, sort } = await buildAdminOrderFilter(req.query);
 
     const orders = await Order.find(filter)
       .populate("user", "name email phone")
-      .populate("driver", "name phone")
-      .populate("seller", "name")
+      .populate("driver", "name phone personalInfo")
+      .populate("seller", "name businessName")
       .populate("items.product", "name")
-      .sort({ createdAt: -1 });
+      .sort(sort);
 
     if (orders.length === 0) {
       return res.status(404).json({ message: "No orders found" });
@@ -106,11 +106,11 @@ const downloadOrdersByStatusCSV = async (req, res) => {
         address,
 
         // Seller
-        order.seller?.name || 'N/A',
+        order.seller?.businessName || order.seller?.name || 'N/A',
 
         // Driver
-        order.driver?.name || 'N/A',
-        order.driver?.phone || 'N/A',
+        order.driver?.personalInfo?.name || order.driver?.name || 'N/A',
+        order.driver?.personalInfo?.phone || order.driver?.phone || 'N/A',
 
         // Items
         order.items.length,
@@ -163,32 +163,9 @@ const downloadOrdersByStatusCSV = async (req, res) => {
 
 const getAllOrders = async (req, res) => {
   try {
-    const {
-      page = 1,
-      limit = 10,
-      status,
-      paymentStatus,
-      paymentMethod,
-      startDate,
-      endDate,
-      sortBy = "createdAt",
-      sortOrder = "desc"
-    } = req.query;
-
-    const filter = {};
-
-    if (status) filter.status = status;
-    if (paymentStatus) filter.paymentStatus = paymentStatus;
-    if (paymentMethod) filter.paymentMethod = paymentMethod;
-
-    if (startDate || endDate) {
-      filter.createdAt = {};
-      if (startDate) filter.createdAt.$gte = new Date(startDate);
-      if (endDate) filter.createdAt.$lte = new Date(endDate);
-    }
-
-    const sort = {};
-    sort[sortBy] = sortOrder === "desc" ? -1 : 1;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 10));
+    const { filter, sort } = await buildAdminOrderFilter(req.query);
 
     const orders = await Order.find(filter)
       .populate("user", "name email phone")
@@ -204,17 +181,21 @@ const getAllOrders = async (req, res) => {
       })
       .populate("items.product", "name images price gstPercent description")
       .sort(sort)
-      .limit(limit * 1)
+      .limit(limit)
       .skip((page - 1) * limit)
       .lean();
 
-    const total = await Order.countDocuments(filter);
+    const [total, amountAgg] = await Promise.all([
+      Order.countDocuments(filter),
+      Order.aggregate([{ $match: filter }, { $group: { _id: null, sum: { $sum: "$finalAmount" } } }])
+    ]);
 
     res.json({
       orders: formatOrdersAmounts(orders),
-      totalPages: Math.ceil(total / limit),
+      totalPages: Math.max(1, Math.ceil(total / limit)),
       currentPage: page,
-      total
+      total,
+      totalAmount: Math.round((amountAgg[0]?.sum || 0) * 100) / 100
     });
   } catch (error) {
     console.error("Error in getAllOrders:", error);

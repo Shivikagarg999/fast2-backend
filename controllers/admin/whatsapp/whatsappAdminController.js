@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const WhatsappConversation = require("../../../models/whatsappConversation");
 const WhatsappMessage = require("../../../models/whatsappMessage");
 const WhatsappOrder = require("../../../models/whatsappOrder");
@@ -362,20 +363,111 @@ exports.bulkSend = async (req, res) => {
 // @desc    List orders placed via the WhatsApp bot (separate from the main
 //          web/app Order collection until payment/COD is confirmed).
 // @route   GET /api/admin/whatsapp/orders
+const escapeRegexWa = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const parseDayIST = (value, endOfDay) => {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}+05:30`);
+  }
+  const d = new Date(value);
+  return isNaN(d) ? null : d;
+};
+
+// Status groups shown as one filter option in the admin panel
+const WA_STATUS_GROUPS = {
+  in_progress: ["awaiting_pincode", "awaiting_name", "awaiting_address", "awaiting_location", "awaiting_payment_method", "awaiting_coupon", "pending"],
+  confirmed: ["paid", "cod_confirmed"],
+  dropped: ["undeliverable", "expired", "cancelled"]
+};
+
+function buildWhatsappOrderFilter(query = {}) {
+  const and = [];
+
+  if (query.status && query.status !== "all") {
+    const statuses = WA_STATUS_GROUPS[query.status] || String(query.status).split(",").map((x) => x.trim()).filter(Boolean);
+    and.push({ status: statuses.length > 1 ? { $in: statuses } : statuses[0] });
+  }
+
+  // paid online / COD / not chosen yet
+  if (query.paymentMethod === "online") and.push({ status: "paid" });
+  else if (query.paymentMethod === "cod") and.push({ status: "cod_confirmed" });
+  else if (query.paymentMethod === "link_sent") and.push({ status: "pending" });
+
+  const from = parseDayIST(query.startDate, false);
+  const to = parseDayIST(query.endDate, true);
+  if (from || to) {
+    const range = {};
+    if (from) range.$gte = from;
+    if (to) range.$lte = to;
+    and.push({ createdAt: range });
+  }
+
+  const num = (v) => (v === undefined || v === "" || isNaN(Number(v)) ? null : Number(v));
+  const minAmount = num(query.minAmount);
+  const maxAmount = num(query.maxAmount);
+  if (minAmount !== null || maxAmount !== null) {
+    const range = {};
+    if (minAmount !== null) range.$gte = minAmount;
+    if (maxAmount !== null) range.$lte = maxAmount;
+    // finalAmount is 0 until the address is priced, so fall back to subtotal
+    and.push({ $expr: { $and: [
+      ...(range.$gte !== undefined ? [{ $gte: [{ $cond: [{ $gt: ["$finalAmount", 0] }, "$finalAmount", "$subtotal"] }, range.$gte] }] : []),
+      ...(range.$lte !== undefined ? [{ $lte: [{ $cond: [{ $gt: ["$finalAmount", 0] }, "$finalAmount", "$subtotal"] }, range.$lte] }] : [])
+    ] } });
+  }
+
+  if (query.pincode) and.push({ "shippingAddress.pinCode": { $regex: `^${escapeRegexWa(query.pincode.trim())}` } });
+  if (query.city) and.push({ "shippingAddress.city": { $regex: escapeRegexWa(query.city.trim()), $options: "i" } });
+
+  if (query.coupon === "yes") and.push({ couponCode: { $nin: [null, ""] } });
+  else if (query.coupon === "no") and.push({ couponCode: { $in: [null, ""] } });
+
+  if (query.linked === "yes") and.push({ order: { $ne: null } });
+  else if (query.linked === "no") and.push({ order: null });
+
+  if (query.address === "yes") and.push({ "shippingAddress.addressLine": { $nin: [null, ""] } });
+  else if (query.address === "no") and.push({ "shippingAddress.addressLine": { $in: [null, ""] } });
+
+  if (query.freeDelivery === "yes") and.push({ "shippingAddress.addressLine": { $nin: [null, ""] }, deliveryCharges: { $in: [0, null] } });
+  else if (query.freeDelivery === "no") and.push({ deliveryCharges: { $gt: 0 } });
+
+  const search = (query.search || "").trim();
+  if (search) {
+    const rx = { $regex: escapeRegexWa(search), $options: "i" };
+    const digits = search.replace(/\D/g, "");
+    const or = [
+      { "shippingAddress.name": rx },
+      { "shippingAddress.addressLine": rx },
+      { couponCode: rx }
+    ];
+    if (digits.length >= 4) {
+      const tail = escapeRegexWa(digits.slice(-10));
+      or.push({ whatsappPhone: { $regex: tail } }, { "shippingAddress.phone": { $regex: tail } });
+    }
+    if (mongoose.Types.ObjectId.isValid(search) && search.length === 24) or.push({ _id: new mongoose.Types.ObjectId(search) });
+    and.push({ $or: or });
+  }
+
+  const SORTS = { createdAt: "createdAt", updatedAt: "updatedAt", finalAmount: "finalAmount", subtotal: "subtotal" };
+  const field = SORTS[query.sortBy] || "createdAt";
+  const sort = { [field]: query.sortOrder === "asc" ? 1 : -1 };
+  if (field !== "createdAt") sort.createdAt = -1;
+
+  return { filter: and.length ? { $and: and } : {}, sort };
+}
+
 exports.getWhatsappOrders = async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.max(1, parseInt(req.query.limit) || 10);
-    const { status } = req.query;
-
-    const filter = status && status !== "all" ? { status } : {};
+    const { filter, sort } = buildWhatsappOrderFilter(req.query);
 
     const [orders, total] = await Promise.all([
       WhatsappOrder.find(filter)
         .populate("items.product", "name images")
         .populate("user", "name phone email")
         .populate("order", "orderId status")
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
