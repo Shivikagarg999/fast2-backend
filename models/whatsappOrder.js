@@ -47,6 +47,7 @@ const whatsappOrderSchema = new mongoose.Schema(
         "awaiting_address",
         "awaiting_payment_method",
         "awaiting_coupon",
+        "awaiting_location",
         "pending",
         "paid",
         "cod_confirmed",

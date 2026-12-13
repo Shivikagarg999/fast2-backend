@@ -10,8 +10,9 @@ const whatsappAi = require("../../services/whatsappAiService");
 const { findOrCreateConversation, recordMessage, recordStatusUpdate } = require("../../services/whatsappConversationService");
 const { calculateOrderPricing } = require("../../utils/orderPricing");
 const { getActiveDiscounts, getEffectivePrice } = require("../../utils/discountHelper");
-const { resolvePincode } = require("../../utils/mapbox");
+const { resolvePincode, geocodeAddress } = require("../../utils/mapbox");
 const { resolveCustomerLocation, findUndeliverableProducts } = require("../../utils/shopDelivery");
+const { getPincodeLocation, distanceKm } = require("../../utils/pincodeRadius");
 const Razorpay = require("razorpay");
 
 const razorpay = new Razorpay({
@@ -265,6 +266,7 @@ const previewForInbound = async (message) => {
   if (message.type === "interactive") return message.interactive?.button_reply?.title || "Tapped a button";
   if (message.type === "button") return message.button?.text || "Tapped a template button";
   if (message.type === "text") return message.text?.body || "";
+  if (message.type === "location") return `📍 Location: ${message.location?.latitude}, ${message.location?.longitude}`;
   return `[${message.type}]`;
 };
 
@@ -353,7 +355,7 @@ const handleRestart = async (from) => {
       status: {
         $in: [
           "awaiting_pincode", "awaiting_name", "awaiting_address",
-          "awaiting_payment_method", "awaiting_coupon", "pending"
+          "awaiting_payment_method", "awaiting_coupon", "awaiting_location", "pending"
         ]
       }
     },
@@ -410,6 +412,22 @@ exports.receiveWebhook = async (req, res) => {
       return;
     }
 
+    // 📍 Shared location — used for the exact delivery distance.
+    if (message.type === "location") {
+      const awaitingLocation = await WhatsappOrder.findOne({ whatsappPhone: from, status: "awaiting_location" })
+        .sort({ createdAt: -1 });
+      if (awaitingLocation) {
+        await handleLocationReply(awaitingLocation, message.location);
+      } else {
+        await whatsappService.sendButtons(
+          from,
+          "Location mil gayi 👍 Order karne ke liye catalogue se items cart me daalein.",
+          [{ id: "browse_catalog", title: "🛒 View Catalogue" }]
+        );
+      }
+      return;
+    }
+
     if (message.type === "interactive") {
       const replyId = message.interactive?.button_reply?.id;
       if (replyId === "browse_catalog") {
@@ -459,7 +477,7 @@ exports.receiveWebhook = async (req, res) => {
 
       const awaiting = await WhatsappOrder.findOne({
         whatsappPhone: from,
-        status: { $in: ["awaiting_pincode", "awaiting_name", "awaiting_address", "awaiting_coupon"] }
+        status: { $in: ["awaiting_pincode", "awaiting_name", "awaiting_address", "awaiting_coupon", "awaiting_location"] }
       }).sort({ createdAt: -1 });
 
       if (awaiting?.status === "awaiting_pincode") {
@@ -476,6 +494,10 @@ exports.receiveWebhook = async (req, res) => {
       }
       if (awaiting?.status === "awaiting_coupon") {
         await handleCouponReply(awaiting, text);
+        return;
+      }
+      if (awaiting?.status === "awaiting_location") {
+        await handleLocationText(awaiting, text);
         return;
       }
 
@@ -831,6 +853,23 @@ const handleAddressReply = async (whatsappOrder, text) => {
     coords = await resolvePincode(parsed.pinCode);
   }
 
+  // Try to place the typed address itself (street / colony / landmark) — far
+  // more exact than the pincode centre. Only trusted matches come back.
+  let addressFound = false;
+  if (coords) {
+    const hit = await geocodeAddress({
+      addressLine: parsed.addressLine,
+      city: parsed.city,
+      pincode: parsed.pinCode,
+      near: coords
+    });
+    if (hit) {
+      coords = { lat: hit.lat, lng: hit.lng };
+      addressFound = true;
+      console.log(`[WA] Address located for ${whatsappOrder._id}: ${hit.matched}`);
+    }
+  }
+
   const shippingAddress = {
     ...parsed,
     phone: normalizeWaPhone(whatsappOrder.whatsappPhone),
@@ -845,9 +884,28 @@ const handleAddressReply = async (whatsappOrder, text) => {
     return;
   }
 
-  let pricing;
+  const pricing = await priceWhatsappOrder(whatsappOrder, coords);
+  if (!pricing) return;
+
+  // Delivery charge depends on the exact distance, which a pincode can't give
+  // (every customer in a pincode gets its centre). If the address itself
+  // couldn't be located, ask for their 📍 location.
+  // Not needed when the typed address was located.
+  if (pricing.deliveryCharges > 0 && !addressFound) {
+    whatsappOrder.status = "awaiting_location";
+    await whatsappOrder.save();
+    await askForLocation(whatsappOrder);
+    return;
+  }
+
+  await applyPricingAndAskPayment(whatsappOrder, pricing);
+};
+
+// Prices the cart for these coordinates. Sends the customer an error and
+// returns null if pricing fails, so the flow never goes silent.
+const priceWhatsappOrder = async (whatsappOrder, coords) => {
   try {
-    pricing = await calculateOrderPricing({
+    return await calculateOrderPricing({
       items: whatsappOrder.items,
       products: await loadPricingProducts(whatsappOrder.items),
       paymentMethod: "cod",
@@ -856,16 +914,17 @@ const handleAddressReply = async (whatsappOrder, text) => {
       customerLng: coords?.lng
     });
   } catch (error) {
-    // Never leave the customer waiting with no reply.
     console.error(`WhatsApp order ${whatsappOrder._id} pricing failed:`, error.message);
     await whatsappService.sendButtons(
       whatsappOrder.whatsappPhone,
       "Sorry 🙏 aapka bill banane me dikkat aa gayi. Thodi der baad dobara try karein, ya *restart* likh kar naya order shuru karein.",
       [{ id: "restart_convo", title: "🔄 Restart" }]
     );
-    return;
+    return null;
   }
+};
 
+const applyPricingAndAskPayment = async (whatsappOrder, pricing) => {
   whatsappOrder.subtotal = pricing.subtotal;
   whatsappOrder.deliveryCharges = pricing.deliveryCharges;
   whatsappOrder.handlingCharge = pricing.handlingCharge;
@@ -877,6 +936,58 @@ const handleAddressReply = async (whatsappOrder, text) => {
 
   await promptPaymentMethod(whatsappOrder);
 };
+
+// A shared location this far from the pincode they gave is probably not the
+// delivery address (e.g. sent from the office), so we ask again.
+const LOCATION_MAX_OFFSET_KM = Number(process.env.WHATSAPP_LOCATION_MAX_OFFSET_KM) || 5;
+
+const askForLocation = async (whatsappOrder, prefix = "") => {
+  const body =
+    `${prefix}📍 Delivery charge doori ke hisaab se lagta hai. Neeche button dabakar *delivery wali jagah ki location* bhejein (map par pin sahi jagah rakh sakte hain).\n\n` +
+    `Location nahi bhejni? *skip* likhein — tab pincode ke hisaab se charge lagega.`;
+  const fallback =
+    `${prefix}📍 Delivery charge doori ke hisaab se lagta hai. 📎 (attach) → *Location* se delivery wali jagah ki location bhejein.\n\n` +
+    `Location nahi bhejni? *skip* likhein — tab pincode ke hisaab se charge lagega.`;
+  await whatsappService.sendLocationRequest(whatsappOrder.whatsappPhone, body, fallback);
+};
+
+// Customer typed instead of sharing a location.
+const handleLocationText = async (whatsappOrder, text) => {
+  if (/^\s*(skip|no|nahi|nhi|na|later|baad me)\b/i.test(text)) {
+    const { lat, lng } = whatsappOrder.shippingAddress || {};
+    const pricing = await priceWhatsappOrder(whatsappOrder, lat != null && lng != null ? { lat, lng } : null);
+    if (pricing) await applyPricingAndAskPayment(whatsappOrder, pricing);
+    return;
+  }
+  await askForLocation(whatsappOrder, "Location ka intezaar hai 🙂\n\n");
+};
+
+// Customer shared a 📍 location: price on the exact distance.
+const handleLocationReply = async (whatsappOrder, location) => {
+  const lat = Number(location?.latitude);
+  const lng = Number(location?.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    await askForLocation(whatsappOrder, "Location sahi se nahi mili 🙏\n\n");
+    return;
+  }
+
+  const pinCode = whatsappOrder.shippingAddress?.pinCode;
+  const pinCentre = await getPincodeLocation(pinCode);
+  if (pinCentre && distanceKm(pinCentre, { lat, lng }) > LOCATION_MAX_OFFSET_KM) {
+    await askForLocation(
+      whatsappOrder,
+      `Ye location pincode ${pinCode} se kaafi door lag rahi hai 🤔 Kya ye delivery wali jagah hai?\n\n`
+    );
+    return;
+  }
+
+  whatsappOrder.shippingAddress = { ...(whatsappOrder.shippingAddress?.toObject?.() || whatsappOrder.shippingAddress), lat, lng };
+  if (!(await dropOutOfRangeItems(whatsappOrder, lat, lng, pinCode))) return;
+
+  const pricing = await priceWhatsappOrder(whatsappOrder, { lat, lng });
+  if (pricing) await applyPricingAndAskPayment(whatsappOrder, pricing);
+};
+
 
 const createPaymentLinkAndNotify = async (whatsappOrder) => {
   const phone = normalizeWaPhone(whatsappOrder.whatsappPhone);

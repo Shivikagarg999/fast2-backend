@@ -103,6 +103,7 @@ router.use('/api/admin/payment-settings', adminPaymentSettingsRoutes);
 router.use('/api/admin', adminUserRoutes);
 router.use('/api/admin', adminRoutes);
 router.use('/api/admin/reports', adminReportRoutes);
+router.use('/api/admin/settlements', require('./admin/settlement/settlementRoutes'));
 router.use('/api/warehouse', warehouseRoutes);
 router.use('/api/app-config', appConfigRoutes);
 router.use('/api/whatsapp', whatsappRoutes);

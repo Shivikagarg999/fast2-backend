@@ -18,7 +18,7 @@ exports.getConversations = async (req, res) => {
     // never completed or cancelled (abandoned-cart style leads).
     const ACTIVE_CART_STATUSES = [
       "awaiting_pincode", "awaiting_name", "awaiting_address",
-      "awaiting_payment_method", "awaiting_coupon", "pending"
+      "awaiting_payment_method", "awaiting_coupon", "awaiting_location", "pending"
     ];
     const cartPhones = await WhatsappOrder.distinct("whatsappPhone", {
       status: { $in: ACTIVE_CART_STATUSES },

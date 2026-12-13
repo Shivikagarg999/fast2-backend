@@ -688,7 +688,11 @@ exports.markAsPaid = async (req, res) => {
       });
     }
 
-    if (earning.status === 'paid') {
+    if (earning.settlement) {
+      return res.status(409).json({ success: false, message: "This payout is part of a weekly settlement — mark it paid from Weekly Settlements instead." });
+    }
+
+    if (earning.status === 'paid' || earning.status === 'payout_paid') {
       return res.status(400).json({
         success: false,
         message: "Earning is already marked as paid"

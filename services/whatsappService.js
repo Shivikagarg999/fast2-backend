@@ -106,6 +106,22 @@ exports.sendPaymentLink = (to, bill, paymentLinkUrl) => {
   return send({ to, type: "text", text: { body } }, { logBody: body });
 };
 
+// "Send location" button: one tap opens WhatsApp's share-location screen.
+// Falls back to plain text if Meta rejects the interactive type.
+exports.sendLocationRequest = async (to, bodyText, fallbackText) => {
+  const result = await send({
+    to,
+    type: "interactive",
+    interactive: {
+      type: "location_request_message",
+      body: { text: bodyText },
+      action: { name: "send_location" }
+    }
+  }, { logBody: bodyText });
+  if (result.ok) return result;
+  return send({ to, type: "text", text: { body: fallbackText || bodyText } }, { logBody: fallbackText || bodyText });
+};
+
 // Image by public URL, no caption (e.g. the UPI QR sent after the payment link).
 exports.sendImage = (to, imageUrl, logBody = "[image]") =>
   send({ to, type: "image", image: { link: imageUrl } }, { logBody });

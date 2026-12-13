@@ -493,7 +493,8 @@ const processBulkPayout = async (req, res) => {
     const result = await SellerPayout.updateMany(
       {
         seller: sellerId,
-        status: 'pending'
+        status: 'pending',
+        settlement: null
       },
       {
         $set: {
@@ -703,6 +704,9 @@ const updateSellerPayoutStatus = async (req, res) => {
     const payout = await SellerPayout.findById(id);
     if (!payout) {
       return res.status(404).json({ error: "Payout not found" });
+    }
+    if (payout.settlement) {
+      return res.status(409).json({ error: "This payout is part of a weekly settlement — mark it paid from Weekly Settlements instead." });
     }
     
     if (status === 'paid') {

@@ -204,6 +204,7 @@ const WA_FLOW_TEXT = {
   awaiting_address: "cart received on WhatsApp — waiting for the delivery address",
   awaiting_payment_method: "waiting for the customer to choose Pay Online or Cash on Delivery",
   awaiting_coupon: "waiting for the customer to type a coupon code",
+  awaiting_location: "waiting for the customer to share their 📍 location (or type skip) so the delivery charge can be worked out",
   pending: "payment link sent — not paid yet",
   undeliverable: "not deliverable to the pincode given"
 };

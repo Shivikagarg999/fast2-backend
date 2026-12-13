@@ -70,6 +70,7 @@ mongoose.connect(process.env.MONGO_URI)
     require('./services/winbackScheduler').startWinbackScheduler();
     require('./services/promoNudgeScheduler').startPromoNudgeScheduler();
     require('./services/whatsappOrderReconcileScheduler').startWhatsappOrderReconcileScheduler();
+    require('./services/settlementScheduler').startSettlementScheduler();
   })
   .catch((err) => console.error('❌ MongoDB connection error:', err));
 

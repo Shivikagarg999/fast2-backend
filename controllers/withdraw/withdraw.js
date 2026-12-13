@@ -3,6 +3,15 @@ const Driver = require("../../models/driver");
 const DriverEarning = require("../../models/driverEarnings");
 
 exports.requestWithdraw = async (req, res) => {
+  // Drivers are paid automatically every week (Mon–Sun, settled on Monday),
+  // so on-demand withdrawals are switched off — they could pay the same
+  // money twice.
+  if (process.env.DRIVER_WITHDRAW_ENABLED !== "true") {
+    return res.status(400).json({
+      success: false,
+      message: "Payouts are now automatic every week. Your earnings for Monday–Sunday are paid after the week ends — no withdraw request needed."
+    });
+  }
   try {
     const { amount, paymentMode, upiId, bankDetails } = req.body;
     const driverId = req.driver.driverId;

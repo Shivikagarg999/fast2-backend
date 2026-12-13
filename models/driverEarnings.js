@@ -59,7 +59,9 @@ const driverEarningSchema = new mongoose.Schema({
   },
   transactionId: {
     type: String
-  }
+  },
+  // Weekly settlement this earning was included in
+  settlement: { type: mongoose.Schema.Types.ObjectId, ref: "Settlement", default: null }
 }, {
   timestamps: true
 });

@@ -65,7 +65,9 @@ const sellerPayoutSchema = new mongoose.Schema({
   },
   remarks: {
     type: String
-  }
+  },
+  // Weekly settlement this payout was included in
+  settlement: { type: mongoose.Schema.Types.ObjectId, ref: "Settlement", default: null }
 }, { timestamps: true });
 
 sellerPayoutSchema.index({ seller: 1, status: 1 });

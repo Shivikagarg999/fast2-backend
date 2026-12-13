@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { authenticateToken } = require("../../middlewares/driverAuth");
+const { adminAuth } = require("../../middlewares/adminAuth");
 const {
   requestWithdraw,
   getWithdrawHistory,
@@ -10,6 +11,6 @@ const {
 router.post("/request", authenticateToken, requestWithdraw);
 router.get("/history", authenticateToken, getWithdrawHistory);
 
-router.patch("/:id/status", updateWithdrawStatus);
+router.patch("/:id/status", adminAuth, updateWithdrawStatus);
 
 module.exports = router;
