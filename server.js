@@ -78,7 +78,11 @@ app.get('/', (req, res) => {
   res.send('New Backend is running...');
 });
 
+// Socket test tools: only when SOCKET_TEST_TOOLS=true (local testing), never in production.
+const socketTestToolsOn = () => String(process.env.SOCKET_TEST_TOOLS).toLowerCase() === 'true';
+
 app.post('/test/trigger-order', async (req, res) => {
+  if (!socketTestToolsOn()) return res.status(404).send('Not found');
   try {
     const { emitNewOrder, serverLog } = require('./socketManager');
     const fakeOrderId    = req.body.orderId    || 'TEST_ID_' + Date.now();
@@ -93,6 +97,7 @@ app.post('/test/trigger-order', async (req, res) => {
 
 const path = require('path');
 app.get('/test', (req, res) => {
+  if (!socketTestToolsOn()) return res.status(404).send('Not found');
   res.sendFile(path.join(__dirname, 'test-socket.html'));
 });
 

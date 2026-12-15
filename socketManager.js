@@ -6,6 +6,7 @@
  */
 
 let io = null;
+const { socketAuthMiddleware, isAuthRequired, testToolsEnabled } = require('./utils/socketAuth');
 const DRIVER_RING_RADIUS_KM = 10;
 
 const normalizePincode = (pincode) => {
@@ -95,11 +96,52 @@ exports.init = (httpServer) => {
         transports: ['websocket', 'polling'],
     });
 
+    io.use(socketAuthMiddleware(serverLog));
+
+    // Is this socket logged in (token checked at connect)?
+    const isAuthedSocket = (socketId) => !!io.sockets.sockets.get(socketId)?.data?.identity;
+
     io.on('connection', (socket) => {
-        serverLog(`New socket connected: ${socket.id}`, 'info');
+        const identity = socket.data.identity;
+        serverLog(`New socket connected: ${socket.id}${identity ? ` (${identity.type} ${identity.id})` : ' (no token)'}`, 'info');
+
+        // Which driver/seller this socket may act as. With a token it is always
+        // the token's account; a different claimed id is refused. Without a token
+        // (old app builds) the claimed id is accepted only while
+        // SOCKET_AUTH_REQUIRED is off.
+        const actorId = (type, claimedId, eventName) => {
+            const claimed = claimedId ? String(claimedId) : null;
+            if (identity) {
+                if (identity.type !== type) {
+                    serverLog(`${eventName} refused: socket is ${identity.type}, not ${type}`, 'warn');
+                    socket.emit('auth_error', { event: eventName, message: 'Not allowed for this account' });
+                    return null;
+                }
+                if (claimed && claimed !== identity.id) {
+                    serverLog(`${eventName} refused: ${type} ${identity.id} claimed to be ${claimed}`, 'warn');
+                    socket.emit('auth_error', { event: eventName, message: 'ID does not match login' });
+                    return null;
+                }
+                return identity.id;
+            }
+            if (isAuthRequired()) {
+                socket.emit('auth_error', { event: eventName, message: 'Login token required' });
+                return null;
+            }
+            if (claimed) serverLog(`${eventName} from ${type} ${claimed} without token (old app?)`, 'warn');
+            return claimed;
+        };
+
+        // Test tools (live server logs, online driver list) only for admins,
+        // or for everyone when SOCKET_TEST_TOOLS=true (local testing).
+        const canUseTestTools = () => testToolsEnabled() || identity?.type === 'admin';
 
         // Test client joins _testers room to receive server logs
         socket.on('join_testers', () => {
+            if (!canUseTestTools()) {
+                socket.emit('auth_error', { event: 'join_testers', message: 'Not allowed' });
+                return;
+            }
             socket.join('_testers');
             serverLog(`Test client joined logger room (socket: ${socket.id})`, 'success');
             socket.emit('server_log', {
@@ -116,6 +158,10 @@ exports.init = (httpServer) => {
         });
 
         socket.on('get_online_drivers', async () => {
+            if (!canUseTestTools()) {
+                socket.emit('online_drivers_list', []);
+                return;
+            }
             try {
                 const Driver = require('./models/driver');
                 const drivers = await Driver.find({
@@ -137,9 +183,17 @@ exports.init = (httpServer) => {
         });
 
         socket.on('driver_online', async (data) => {
-            const driverId = typeof data === 'string' ? data : data?.driverId;
+            const driverId = actorId('driver', typeof data === 'string' ? data : data?.driverId, 'driver_online');
             const pincode  = normalizePincode(typeof data === 'object' ? data?.pincode : null);
             if (!driverId) return;
+
+            // A socket without a token can never take over a logged-in driver's connection
+            const existingSid = driverSockets.get(String(driverId));
+            if (!identity && existingSid && existingSid !== socket.id && isAuthedSocket(existingSid)) {
+                serverLog(`driver_online for ${driverId} without token ignored — driver already connected with login`, 'warn');
+                socket.emit('auth_error', { event: 'driver_online', message: 'Login token required' });
+                return;
+            }
 
             driverSockets.set(String(driverId), socket.id);
             serverLog(`Driver ${driverId} is now ONLINE (socket: ${socket.id}) | Total online: ${driverSockets.size}`, 'success');
@@ -244,8 +298,15 @@ exports.init = (httpServer) => {
 
         // Seller's dashboard registers itself to receive live "new order" events (for auto-print)
         socket.on('seller_online', async (data) => {
-            const sellerId = typeof data === 'string' ? data : data?.sellerId;
+            const sellerId = actorId('seller', typeof data === 'string' ? data : data?.sellerId, 'seller_online');
             if (!sellerId) return;
+
+            const existingSid = sellerSockets.get(String(sellerId));
+            if (!identity && existingSid && existingSid !== socket.id && isAuthedSocket(existingSid)) {
+                serverLog(`seller_online for ${sellerId} without token ignored — seller already connected with login`, 'warn');
+                socket.emit('auth_error', { event: 'seller_online', message: 'Login token required' });
+                return;
+            }
 
             sellerSockets.set(String(sellerId), socket.id);
             serverLog(`Seller ${sellerId} is now ONLINE (socket: ${socket.id}) | Total online: ${sellerSockets.size}`, 'success');
@@ -279,15 +340,28 @@ exports.init = (httpServer) => {
         });
 
         // Driver declines an order → stop ringing on their phone; track all-declined fallback
-        socket.on('decline_order', ({ orderId, driverId }) => {
+        socket.on('decline_order', ({ orderId, driverId: claimedDriverId } = {}) => {
+            const driverId = actorId('driver', claimedDriverId, 'decline_order');
+            if (!driverId || !orderId) return;
+            // Without a token, only the socket registered for this driver may decline for them
+            if (!identity && driverSockets.get(String(driverId)) !== socket.id) {
+                serverLog(`decline_order for ${driverId} ignored — not this driver's socket`, 'warn');
+                return;
+            }
             socket.emit('stop_ringing', { orderId });
             serverLog(`Driver ${driverId} DECLINED order ${orderId}`, 'warn');
             exports.recordDecline(String(orderId), String(driverId));
         });
 
         // Driver sends real-time location update while on delivery
-        socket.on('update_driver_location', async ({ driverId, orderId, lat, lng }) => {
+        socket.on('update_driver_location', async ({ driverId: claimedDriverId, orderId, lat, lng } = {}) => {
+            const driverId = actorId('driver', claimedDriverId, 'update_driver_location');
             if (!driverId || !lat || !lng) return;
+            // Without a token, only the socket registered for this driver may move them
+            if (!identity && driverSockets.get(String(driverId)) !== socket.id) {
+                serverLog(`update_driver_location for ${driverId} ignored — not this driver's socket`, 'warn');
+                return;
+            }
 
             try {
                 const Driver = require('./models/driver');
@@ -307,8 +381,9 @@ exports.init = (httpServer) => {
                     const query = mongoose.Types.ObjectId.isValid(orderId)
                         ? { $or: [{ _id: orderId }, { orderId }] }
                         : { orderId };
-                    const order = await Order.findOne(query).select('orderId').lean();
-                    canonicalOrderId = order?.orderId || null;
+                    const order = await Order.findOne(query).select('orderId driver').lean();
+                    // Only the driver assigned to the order may broadcast its location
+                    canonicalOrderId = order && String(order.driver) === String(driverId) ? order.orderId : null;
                 } else {
                     // Fall back to the driver's current order in DB
                     const driver = await Driver.findById(driverId).select('workInfo.currentOrder').lean();
@@ -330,24 +405,48 @@ exports.init = (httpServer) => {
         });
 
         // Customer joins an order-tracking room to receive driver location updates
-        socket.on('track_order', async ({ orderId, userId }) => {
+        socket.on('track_order', async ({ orderId, userId } = {}) => {
             if (!orderId) return;
-            socket.join(`order_${orderId}`);
-            serverLog(`Socket ${socket.id} (user ${userId || 'unknown'}) tracking order ${orderId}`, 'info');
-
-            // Immediately send current driver location from DB if available
             try {
                 const Order = require('./models/order');
                 const Driver = require('./models/driver');
-                const order = await Order.findOne({ orderId }).select('driver status user').lean();
-                if (order && order.driver) {
+                const mongoose = require('mongoose');
+                const query = mongoose.Types.ObjectId.isValid(orderId) && String(orderId).length === 24
+                    ? { $or: [{ _id: orderId }, { orderId: String(orderId) }] }
+                    : { orderId: String(orderId) };
+                const order = await Order.findOne(query).select('orderId driver status user').lean();
+                if (!order) {
+                    socket.emit('track_error', { orderId, message: 'Order not found' });
+                    return;
+                }
+
+                // Only the customer who placed the order (or an admin) may watch the driver
+                let allowed = false;
+                if (identity?.type === 'admin') allowed = true;
+                else if (identity?.type === 'user') allowed = String(order.user) === identity.id;
+                else if (!identity && !isAuthRequired()) allowed = !!userId && String(order.user) === String(userId);
+                if (!allowed) {
+                    serverLog(`track_order ${order.orderId} refused for socket ${socket.id}`, 'warn');
+                    socket.emit('track_error', { orderId, message: 'Not allowed to track this order' });
+                    return;
+                }
+                if (['delivered', 'cancelled'].includes(order.status)) {
+                    socket.emit('track_error', { orderId, message: `Order is ${order.status}` });
+                    return;
+                }
+
+                socket.join(`order_${order.orderId}`);
+                serverLog(`Socket ${socket.id} (${identity ? identity.type + ' ' + identity.id : 'user ' + userId}) tracking order ${order.orderId}`, 'info');
+
+                // Immediately send current driver location from DB if available
+                if (order.driver) {
                     const driver = await Driver.findById(order.driver)
                         .select('workInfo.currentLocation').lean();
                     const loc = driver?.workInfo?.currentLocation;
                     if (loc?.coordinates?.lat) {
                         socket.emit('driver_location', {
                             driverId: String(order.driver),
-                            orderId: String(orderId),
+                            orderId: String(order.orderId),
                             lat: loc.coordinates.lat,
                             lng: loc.coordinates.lng,
                             timestamp: loc.lastUpdated ? new Date(loc.lastUpdated).getTime() : Date.now(),
@@ -360,7 +459,7 @@ exports.init = (httpServer) => {
         });
 
         // Customer stops tracking
-        socket.on('stop_tracking', ({ orderId }) => {
+        socket.on('stop_tracking', ({ orderId } = {}) => {
             if (!orderId) return;
             socket.leave(`order_${orderId}`);
             serverLog(`Socket ${socket.id} stopped tracking order ${orderId}`, 'info');

@@ -47,6 +47,9 @@ const requireOrderUpdatePermission = (req, res, next) => {
   });
 };
 
+// Every admin order route needs a logged-in admin.
+router.use(adminAuth);
+
 router.get("/getall", getAllOrders);
 
 router.get("/live", getLiveOrders);
@@ -55,7 +58,7 @@ router.get("/getonline", getOnlineOrders);
 
 router.get("/stats", getOrderStats);
 
-router.get("/:id/invoice", adminAuth, downloadInvoice);
+router.get("/:id/invoice", downloadInvoice);
 
 router.get("/:id", getOrderById);
 
