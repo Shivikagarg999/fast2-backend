@@ -1,0 +1,33 @@
+const mongoose = require('mongoose');
+const { ownerFields, actorSchema } = require('./common');
+
+const vendorPaymentSchema = new mongoose.Schema(
+  {
+    ...ownerFields,
+    paymentCode: { type: String, required: true },
+    vendor: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor', required: true, index: true },
+    vendorName: { type: String, default: '' },
+    date: { type: Date, default: Date.now, index: true },
+    amount: { type: Number, required: true, min: 0.01 },
+    mode: { type: String, enum: ['bank_transfer', 'upi', 'cheque', 'cash', 'card', 'other'], default: 'bank_transfer' },
+    reference: { type: String, default: '' }, // UTR / cheque no.
+    // How the amount was settled against GRN bills; any remainder is an advance
+    allocations: [
+      {
+        _id: false,
+        grn: { type: mongoose.Schema.Types.ObjectId, ref: 'GoodsReceipt' },
+        grnCode: String,
+        amount: Number,
+      },
+    ],
+    unallocatedAmount: { type: Number, default: 0 },
+    status: { type: String, enum: ['posted', 'cancelled'], default: 'posted', index: true },
+    notes: { type: String, default: '' },
+    createdBy: { type: actorSchema, default: () => ({}) },
+  },
+  { timestamps: true }
+);
+
+vendorPaymentSchema.index({ ownerType: 1, seller: 1, paymentCode: 1 }, { unique: true });
+
+module.exports = mongoose.models.VendorPayment || mongoose.model('VendorPayment', vendorPaymentSchema);

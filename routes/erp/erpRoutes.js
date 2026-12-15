@@ -103,6 +103,9 @@ router.post('/shop-billing/expenses', erpAuth, shopBillingController.createExpen
 router.put('/shop-billing/expenses/:id', erpAuth, shopBillingController.updateExpense);
 router.delete('/shop-billing/expenses/:id', erpAuth, shopBillingController.deleteExpense);
 
+// Procurement (vendors, purchase orders, GRN, vendor payments, item master)
+router.use('/procurement', require('./procurementRoutes'));
+
 // Settings
 router.get('/settings', erpAuth, settingsController.getSettings);
 router.put('/settings', erpAuth, settingsController.updateSettings);

@@ -49,6 +49,12 @@ const productSchema = new mongoose.Schema({
   discountPercentage: { type: Number, default: 0 },
 
   hsnCode: { type: String },
+  // Item Master (procurement)
+  itemCode: { type: String, trim: true },
+  sacCode: { type: String, trim: true },
+  purchasePrice: { type: Number, default: 0 }, // last buying rate, ex-GST
+  avgCost: { type: Number, default: 0 },       // weighted average cost of stock, ex-GST
+  preferredVendor: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor', default: null },
   gstPercent: { type: Number, default: 0 },
   taxType: { type: String, enum: ['inclusive', 'exclusive'], default: 'inclusive' },
 
@@ -130,6 +136,7 @@ const productSchema = new mongoose.Schema({
 productSchema.index({ slug: 1 }, { unique: true, sparse: true });
 productSchema.index({ tags: 1 });
 productSchema.index({ barcode: 1 });
+productSchema.index({ itemCode: 1 });
 
 productSchema.statics.createUniqueSlug = function (name, productId) {
   return buildUniqueSlug(this, name, productId);

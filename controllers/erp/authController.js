@@ -6,16 +6,41 @@ const Shop = require('../../models/shop');
 /**
  * POST /api/erp/auth/login
  * Body: { email, password }
- * Seller-only login for erp.gmkart.com (Admins access ERP directly from the Admin Panel).
+ * Login for erp.gmkart.com: sellers by default, GMKart admins with role: 'admin'.
  */
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body || {};
+    const { email, password, role } = req.body || {};
     if (!email || !password) {
       return res.status(400).json({ success: false, message: 'Email and password are required' });
     }
-
     const normalizedEmail = String(email).trim().toLowerCase();
+
+    // GMKart admins can also sign in (central procurement, all shops)
+    if (role === 'admin') {
+      const Admin = require('../../models/admin');
+      const admin = await Admin.findOne({ email: normalizedEmail }).select('+password').populate('role');
+      if (!admin || !(await admin.matchPassword(password))) {
+        return res.status(401).json({ success: false, message: 'Invalid admin email or password' });
+      }
+      if (!admin.isActive) {
+        return res.status(403).json({ success: false, message: 'Admin account is deactivated' });
+      }
+      const token = jwt.sign({ id: admin._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+      return res.json({
+        success: true,
+        token,
+        user: {
+          id: admin._id,
+          role: 'admin',
+          name: admin.name || admin.email,
+          email: admin.email,
+          adminRole: admin.role?.name || '',
+          shopId: null,
+          shopName: 'GMKart (Central)',
+        },
+      });
+    }
     const seller = await Seller.findOne({ email: normalizedEmail }).populate('shop');
     if (!seller) {
       return res.status(401).json({ success: false, message: 'Invalid seller email or password' });
