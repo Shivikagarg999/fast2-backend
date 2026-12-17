@@ -135,7 +135,7 @@ exports.createGrn = async (req, res) => {
       const pmap = new Map(products.map((p) => [String(p._id), p]));
       rawItems.forEach((raw, idx) => {
         const product = isId(raw.product) ? pmap.get(String(raw.product)) : null;
-        if (isId(raw.product) && !product) throw httpError(400, `Line ${idx + 1}: product not found in your catalogue`);
+        if (!product) throw httpError(400, `Line ${idx + 1}: pick the item from Item Master — items can't be typed in by hand`);
         const received = num(raw.receivedQty ?? raw.quantity);
         if (received <= 0) return;
         const rejected = Math.min(received, Math.max(0, num(raw.rejectedQty)));
@@ -378,6 +378,14 @@ exports.createPayment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Enter the UTR / cheque number' });
     }
 
+    // Pay from a bank/cash account (required once any account is set up)
+    const { BankAccount } = require('../../../models/procurement/bank');
+    let bank = null;
+    if (isId(body.bankAccount)) bank = await BankAccount.findOne({ _id: body.bankAccount, ...ownerScope(ctx), isActive: true });
+    if (!bank && (await BankAccount.exists({ ...ownerScope(ctx), isActive: true }))) {
+      return res.status(400).json({ success: false, message: 'Select the bank / cash account this payment is made from' });
+    }
+
     const pay = new VendorPayment({
       ...ownerScope(ctx),
       paymentCode: await nextCode(ctx, 'payment', 'VP'),
@@ -387,6 +395,8 @@ exports.createPayment = async (req, res) => {
       amount,
       mode,
       reference: String(body.reference || '').trim(),
+      bankAccount: bank?._id || null,
+      bankAccountName: bank?.name || '',
       notes: String(body.notes || ''),
       allocations: [],
       unallocatedAmount: amount,

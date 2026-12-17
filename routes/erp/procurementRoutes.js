@@ -10,6 +10,7 @@ const reports = require('../../controllers/erp/procurement/reportController');
 const masters = require('../../controllers/erp/procurement/masterController');
 const returns = require('../../controllers/erp/procurement/returnController');
 const customers = require('../../controllers/erp/procurement/customerController');
+const banks = require('../../controllers/erp/procurement/bankController');
 
 // Procurement: vendors → purchase orders → goods receipts → vendor payments.
 // Admin login = GMKart central; seller login = that seller's own data.
@@ -28,6 +29,15 @@ for (const kind of ['hsn', 'uom', 'gst']) {
   router.put(`/masters/${kind}/:id`, masters.saveMaster(kind));
   router.delete(`/masters/${kind}/:id`, masters.deleteMaster(kind));
 }
+
+// Bank / cash accounts
+router.get('/bank-accounts', banks.listAccounts);
+router.post('/bank-accounts', banks.saveAccount);
+router.put('/bank-accounts/:id', banks.saveAccount);
+router.delete('/bank-accounts/:id', banks.deleteAccount);
+router.get('/bank-accounts/:id/statement', banks.statement);
+router.post('/bank-entries', banks.createEntry);
+router.post('/bank-entries/:id/cancel', banks.cancelEntry);
 
 // Customers & sales (read from GMKart orders and shop bills)
 router.get('/customers', customers.listCustomers);

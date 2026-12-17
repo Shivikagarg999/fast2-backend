@@ -11,6 +11,8 @@ const vendorPaymentSchema = new mongoose.Schema(
     amount: { type: Number, required: true, min: 0.01 },
     mode: { type: String, enum: ['bank_transfer', 'upi', 'cheque', 'cash', 'card', 'other'], default: 'bank_transfer' },
     reference: { type: String, default: '' }, // UTR / cheque no.
+    bankAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'BankAccount', default: null, index: true },
+    bankAccountName: { type: String, default: '' },
     // How the amount was settled against GRN bills; any remainder is an advance
     allocations: [
       {

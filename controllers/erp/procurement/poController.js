@@ -52,7 +52,7 @@ async function buildPoContent(ctx, body, vendor, deliverTo, existing = null) {
 
   const items = rawItems.map((raw, idx) => {
     const product = isId(raw.product) ? pmap.get(String(raw.product)) : null;
-    if (isId(raw.product) && !product) throw httpError(400, `Line ${idx + 1}: product not found in your catalogue`);
+    if (!product) throw httpError(400, `Line ${idx + 1}: pick the item from Item Master — items can't be typed in by hand`);
     const name = String(raw.name || product?.name || '').trim();
     if (!name) throw httpError(400, `Line ${idx + 1}: item name is required`);
     if (!(num(raw.quantity) > 0)) throw httpError(400, `Line ${idx + 1} (${name}): quantity must be more than 0`);
