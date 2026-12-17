@@ -53,6 +53,17 @@ const goodsReceiptSchema = new mongoose.Schema(
     receivedDate: { type: Date, default: Date.now, index: true },
     vendorInvoiceNumber: { type: String, default: '' },
     vendorInvoiceDate: { type: Date, default: null },
+    vendorInvoiceAmount: { type: Number, default: null },
+    qcStatus: { type: String, enum: ['passed', 'partial', 'failed'], default: 'passed' },
+    qcRemarks: { type: String, default: '' },
+    // 3-way match: PO vs goods received vs vendor invoice
+    matching: {
+      status: { type: String, enum: ['na', 'matched', 'mismatch', 'approved'], default: 'na' },
+      issues: { type: [String], default: [] },
+      checkedAt: { type: Date, default: null },
+      overrideReason: { type: String, default: '' },
+      overrideBy: { type: actorSchema, default: null },
+    },
     dueDate: { type: Date, default: null, index: true },
     interState: { type: Boolean, default: false },
     items: { type: [grnItemSchema], default: [] },

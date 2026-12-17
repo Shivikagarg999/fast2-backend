@@ -21,6 +21,23 @@ function landedCosts(lines, charges) {
   });
 }
 
+// 3-way match: PO (what was ordered, at what rate) vs GRN (what was accepted) vs vendor invoice (what they bill)
+function threeWayMatch(po, lines, totals, invoiceAmount) {
+  if (!po) return { status: 'na', issues: [], checkedAt: new Date() };
+  const issues = [];
+  const byId = new Map(po.items.map((i) => [String(i._id), i]));
+  for (const l of lines) {
+    const pi = byId.get(String(l.poItem));
+    if (!pi) continue;
+    if (Math.abs((l.rate || 0) - (pi.rate || 0)) > 0.005) issues.push(`${l.name}: billed rate ₹${l.rate} but PO rate is ₹${pi.rate}`);
+    if (Math.abs((l.gstPercent || 0) - (pi.gstPercent || 0)) > 0.005) issues.push(`${l.name}: GST ${l.gstPercent}% but PO says ${pi.gstPercent}%`);
+  }
+  if (invoiceAmount !== null && Math.abs(invoiceAmount - totals.netAmount) > 1) {
+    issues.push(`Vendor invoice ₹${invoiceAmount} differs from received goods value ₹${totals.netAmount} (difference ₹${r2(invoiceAmount - totals.netAmount)})`);
+  }
+  return { status: issues.length ? 'mismatch' : 'matched', issues, checkedAt: new Date() };
+}
+
 // Use the vendor's unused advance payments against open bills (oldest due first)
 async function allocateAdvances(ctx, vendorId) {
   const advances = await VendorPayment.find({ ...ownerScope(ctx), vendor: vendorId, status: 'posted', unallocatedAmount: { $gt: 0.009 } }).sort({ date: 1 });
@@ -28,7 +45,7 @@ async function allocateAdvances(ctx, vendorId) {
   let applied = 0;
   for (const pay of advances) {
     let left = pay.unallocatedAmount;
-    const bills = await GoodsReceipt.find({ ...ownerScope(ctx), vendor: vendorId, status: 'posted', balance: { $gt: 0.009 } }).sort({ dueDate: 1, receivedDate: 1 });
+    const bills = await GoodsReceipt.find({ ...ownerScope(ctx), vendor: vendorId, status: 'posted', balance: { $gt: 0.009 }, 'matching.status': { $ne: 'mismatch' } }).sort({ dueDate: 1, receivedDate: 1 });
     for (const bill of bills) {
       if (left <= 0.009) break;
       const amt = r2(Math.min(left, bill.balance));
@@ -179,6 +196,11 @@ exports.createGrn = async (req, res) => {
     const costs = landedCosts(lines, otherCharges);
     lines = lines.map((l, i) => ({ ...l, unitCost: costs[i] }));
     const totals = computeTotals(lines, otherCharges, interState);
+    const invoiceAmount = body.vendorInvoiceAmount !== undefined && body.vendorInvoiceAmount !== null && body.vendorInvoiceAmount !== '' ? r2(num(body.vendorInvoiceAmount)) : null;
+    const matching = threeWayMatch(po, lines, totals, invoiceAmount);
+    const recTotal = lines.reduce((t, l) => t + l.receivedQty, 0);
+    const rejTotal = lines.reduce((t, l) => t + l.rejectedQty, 0);
+    const qcStatus = rejTotal <= 0 ? 'passed' : rejTotal >= recTotal ? 'failed' : 'partial';
     const dueBase = invoiceDate || receivedDate;
     const dueDate = new Date(dueBase.getTime() + (vendor.creditDays || 0) * 86400000);
     const grnCode = await nextCode(ctx, 'grn', 'GRN');
@@ -211,6 +233,10 @@ exports.createGrn = async (req, res) => {
       receivedDate,
       vendorInvoiceNumber: String(body.vendorInvoiceNumber || '').trim(),
       vendorInvoiceDate: invoiceDate,
+      vendorInvoiceAmount: invoiceAmount,
+      qcStatus,
+      qcRemarks: String(body.qcRemarks || '').trim(),
+      matching,
       dueDate,
       interState,
       items: lines,
@@ -356,6 +382,24 @@ exports.cancelGrn = async (req, res) => {
   }
 };
 
+exports.approveMatch = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    if (!require('./sourcingController').canApprove(req, ctx)) return res.status(403).json({ success: false, message: 'Your role cannot approve a matching difference' });
+    const grn = await findGrn(ctx, req.params.id);
+    if (grn.matching?.status !== 'mismatch') return res.status(409).json({ success: false, message: 'This bill has no pending mismatch' });
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ success: false, message: 'Enter the reason for accepting the difference' });
+    grn.matching.status = 'approved';
+    grn.matching.overrideReason = reason;
+    grn.matching.overrideBy = actor(req);
+    await grn.save();
+    return res.json({ success: true, message: `${grn.grnCode} mismatch approved — it can now be paid`, grn });
+  } catch (err) {
+    return sendError(res, err, 'approve matching difference');
+  }
+};
+
 // ─── Vendor payments ──────────────────────────────────────────────────────────
 
 exports.createPayment = async (req, res) => {
@@ -386,6 +430,13 @@ exports.createPayment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Select the bank / cash account this payment is made from' });
     }
 
+    // Bills that fail the 3-way match can't be paid until someone approves the difference
+    const chosenIds = (Array.isArray(body.allocations) ? body.allocations : []).map((a) => a.grn).filter(isId);
+    if (chosenIds.length) {
+      const held = await GoodsReceipt.findOne({ _id: { $in: chosenIds }, ...ownerScope(ctx), 'matching.status': 'mismatch' }).select('grnCode').lean();
+      if (held) return res.status(409).json({ success: false, message: `${held.grnCode} doesn't match its PO / invoice — review and approve the mismatch before paying` });
+    }
+
     const pay = new VendorPayment({
       ...ownerScope(ctx),
       paymentCode: await nextCode(ctx, 'payment', 'VP'),
@@ -409,7 +460,7 @@ exports.createPayment = async (req, res) => {
     const chosen = (Array.isArray(body.allocations) ? body.allocations : []).filter((a) => isId(a.grn) && num(a.amount) > 0);
     const targets = chosen.length
       ? chosen
-      : (await GoodsReceipt.find({ ...ownerScope(ctx), vendor: vendor._id, status: 'posted', balance: { $gt: 0.009 } }).sort({ dueDate: 1, receivedDate: 1 }).select('_id balance').lean())
+      : (await GoodsReceipt.find({ ...ownerScope(ctx), vendor: vendor._id, status: 'posted', balance: { $gt: 0.009 }, 'matching.status': { $ne: 'mismatch' } }).sort({ dueDate: 1, receivedDate: 1 }).select('_id balance').lean())
         .map((g) => ({ grn: g._id, amount: g.balance }));
     for (const t of targets) {
       if (left <= 0.009) break;

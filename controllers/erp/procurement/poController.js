@@ -218,7 +218,7 @@ exports.getPo = async (req, res) => {
       { path: 'items.product', select: 'name images quantity itemCode barcode price' },
     ]);
     const grns = await GoodsReceipt.find({ purchaseOrder: po._id, ...ownerScope(ctx) })
-      .select('grnCode receivedDate vendorInvoiceNumber netAmount balance paymentStatus status')
+      .select('grnCode receivedDate vendorInvoiceNumber netAmount balance amountPaid paymentStatus status matching.status qcStatus')
       .sort({ receivedDate: -1 })
       .lean();
     const obj = po.toObject();
@@ -371,6 +371,28 @@ exports.closePo = async (req, res) => {
     return res.json({ success: true, message: `PO ${po.poCode} short-closed`, purchaseOrder: po });
   } catch (err) {
     return sendError(res, err, 'close purchase order');
+  }
+};
+
+// Final closure: everything received, billed, matched and paid
+exports.completePo = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const po = await findPo(ctx, req.params.id);
+    if (po.status !== 'received') return res.status(409).json({ success: false, message: 'Only a fully received PO can be closed — short-close it if goods are still pending' });
+    const grns = await GoodsReceipt.find({ purchaseOrder: po._id, status: 'posted' }).select('grnCode balance matching').lean();
+    const unpaid = grns.filter((g) => g.balance > 0.009);
+    if (unpaid.length) return res.status(409).json({ success: false, message: `Pay the pending bill(s) first: ${unpaid.map((g) => g.grnCode).join(', ')}` });
+    const held = grns.filter((g) => g.matching?.status === 'mismatch');
+    if (held.length) return res.status(409).json({ success: false, message: `Resolve the matching difference on ${held.map((g) => g.grnCode).join(', ')} first` });
+    po.status = 'completed';
+    po.closedAt = new Date();
+    po.closeReason = String(req.body?.reason || 'Received, billed and paid').trim();
+    po.updatedBy = actor(req);
+    await po.save();
+    return res.json({ success: true, message: `PO ${po.poCode} closed — process complete`, purchaseOrder: po });
+  } catch (err) {
+    return sendError(res, err, 'complete purchase order');
   }
 };
 
