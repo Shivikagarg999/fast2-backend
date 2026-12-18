@@ -4,7 +4,7 @@ const GoodsReceipt = require('../../../models/procurement/goodsReceipt');
 const VendorPayment = require('../../../models/procurement/vendorPayment');
 const PurchaseReturn = require('../../../models/procurement/purchaseReturn');
 const {
-  ownerCtx, ownerScope, actor, isId, escapeRegex, parsePaging, paging, nextCode, sendError, httpError,
+  ownerCtx, ownerScope, actor, isId, escapeRegex, parsePaging, paging, parseDay, nextCode, sendError, httpError,
 } = require('./context');
 const { r2 } = require('../../../utils/procurementCalc');
 
@@ -121,7 +121,7 @@ async function vendorBalances(ctx, vendorIds) {
     ]),
     VendorPayment.aggregate([
       { $match: match },
-      { $group: { _id: '$vendor', paid: { $sum: '$amount' }, advance: { $sum: '$unallocatedAmount' } } },
+      { $group: { _id: '$vendor', paid: { $sum: { $add: ['$amount', { $ifNull: ['$deductionAmount', 0] }] } }, advance: { $sum: '$unallocatedAmount' } } },
     ]),
     PurchaseReturn.aggregate([
       { $match: match },
@@ -352,9 +352,11 @@ exports.vendorLedger = async (req, res) => {
     const ctx = ownerCtx(req);
     const vendor = await findVendor(ctx, req.params.id);
     const scope = { ...ownerScope(ctx), vendor: vendor._id, status: 'posted' };
+    const from = parseDay(req.query.from);
+    const to = parseDay(req.query.to, true);
     const [grns, payments, returns] = await Promise.all([
       GoodsReceipt.find(scope).select('grnCode poCode receivedDate vendorInvoiceNumber netAmount balance dueDate').lean(),
-      VendorPayment.find(scope).select('paymentCode date amount mode reference').lean(),
+      VendorPayment.find(scope).select('paymentCode date amount mode reference channel bankAccountName deductions deductionAmount allocations notes').lean(),
       PurchaseReturn.find(scope).select('returnCode grnCode returnDate debitNoteNumber netAmount').lean(),
     ]);
     const entries = [
@@ -369,15 +371,23 @@ exports.vendorLedger = async (req, res) => {
         dueDate: g.dueDate,
         pending: g.balance,
       })),
-      ...payments.map((p) => ({
-        date: p.date,
-        type: 'payment',
-        ref: p.paymentCode,
-        refId: p._id,
-        narration: `Payment ${p.paymentCode} · ${p.mode.replace('_', ' ')}${p.reference ? ` · ${p.reference}` : ''}`,
-        credit: 0,
-        debit: p.amount,
-      })),
+      ...payments.flatMap((p) => {
+        const settles = (p.allocations || []).map((a) => a.grnCode).filter(Boolean).join(', ');
+        const isCash = p.channel === 'cash' || p.mode === 'cash';
+        const rows = [{
+          date: p.date,
+          type: isCash ? 'cash_payment' : 'bank_payment',
+          ref: p.paymentCode,
+          refId: p._id,
+          narration: `${isCash ? 'Cash' : 'Bank'} payment ${p.paymentCode}${p.bankAccountName ? ` · ${p.bankAccountName}` : ''}${!isCash ? ` · ${p.mode.replace('_', ' ')}` : ''}${p.reference ? ` · ${p.reference}` : ''}${settles ? ` · against ${settles}` : ' · advance'}`,
+          credit: 0,
+          debit: p.amount,
+        }];
+        for (const d of p.deductions || []) {
+          rows.push({ date: p.date, type: d.type === 'tds' ? 'tds' : 'deduction', ref: p.paymentCode, refId: p._id, narration: `${d.type === 'tds' ? 'TDS deducted' : d.type === 'discount' ? 'Discount taken' : 'Deduction'} on ${p.paymentCode}${d.note ? ` · ${d.note}` : ''}`, credit: 0, debit: d.amount });
+        }
+        return rows;
+      }),
       ...returns.map((x) => ({
         date: x.returnDate,
         type: 'return',
@@ -389,14 +399,20 @@ exports.vendorLedger = async (req, res) => {
       })),
     ].sort((a, b) => new Date(a.date) - new Date(b.date));
     let running = vendor.openingBalance || 0;
+    // Entries before the chosen start date fold into the opening balance
+    const before = from ? entries.filter((e) => new Date(e.date) < from) : [];
+    for (const e of before) running = r2(running + e.credit - e.debit);
+    const inRange = entries.filter((e) => (!from || new Date(e.date) >= from) && (!to || new Date(e.date) <= to));
     const rows = [
-      { date: vendor.createdAt, type: 'opening', ref: '', narration: 'Opening balance', credit: running > 0 ? running : 0, debit: running < 0 ? -running : 0, balance: r2(running) },
+      { date: from || vendor.createdAt, type: 'opening', ref: '', narration: from ? 'Balance brought forward' : 'Opening balance', credit: running > 0 ? running : 0, debit: running < 0 ? -running : 0, balance: r2(running) },
     ];
-    for (const e of entries) {
+    const openingBalance = r2(running);
+    for (const e of inRange) {
       running = r2(running + e.credit - e.debit);
       rows.push({ ...e, balance: running });
     }
-    return res.json({ success: true, vendor: { _id: vendor._id, vendorCode: vendor.vendorCode, name: vendor.name }, ledger: rows, closingBalance: r2(running) });
+    const totals = inRange.reduce((t, e) => ({ credit: r2(t.credit + e.credit), debit: r2(t.debit + e.debit) }), { credit: 0, debit: 0 });
+    return res.json({ success: true, vendor: { _id: vendor._id, vendorCode: vendor.vendorCode, name: vendor.name }, ledger: rows, openingBalance, totals, closingBalance: r2(running) });
   } catch (err) {
     return sendError(res, err, 'load vendor ledger');
   }

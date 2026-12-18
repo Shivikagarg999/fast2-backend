@@ -417,7 +417,8 @@ exports.createPayment = async (req, res) => {
     });
     const amount = r2(num(body.amount));
     if (!(amount > 0)) return res.status(400).json({ success: false, message: 'Amount must be more than 0' });
-    const mode = body.mode || 'bank_transfer';
+    const channel = body.channel === 'cash' || (!body.channel && body.mode === 'cash') ? 'cash' : 'bank';
+    const mode = channel === 'cash' ? 'cash' : (body.mode && body.mode !== 'cash' ? body.mode : 'bank_transfer');
     if (['bank_transfer', 'upi', 'cheque'].includes(mode) && !String(body.reference || '').trim()) {
       return res.status(400).json({ success: false, message: 'Enter the UTR / cheque number' });
     }
@@ -426,6 +427,8 @@ exports.createPayment = async (req, res) => {
     const { BankAccount } = require('../../../models/procurement/bank');
     let bank = null;
     if (isId(body.bankAccount)) bank = await BankAccount.findOne({ _id: body.bankAccount, ...ownerScope(ctx), isActive: true });
+    if (bank && channel === 'cash' && bank.type !== 'cash') return res.status(400).json({ success: false, message: 'A cash payment must be made from a cash account' });
+    if (bank && channel === 'bank' && bank.type === 'cash') return res.status(400).json({ success: false, message: 'A bank payment must be made from a bank / UPI account, not cash' });
     if (!bank && (await BankAccount.exists({ ...ownerScope(ctx), isActive: true }))) {
       return res.status(400).json({ success: false, message: 'Select the bank / cash account this payment is made from' });
     }
@@ -437,6 +440,12 @@ exports.createPayment = async (req, res) => {
       if (held) return res.status(409).json({ success: false, message: `${held.grnCode} doesn't match its PO / invoice — review and approve the mismatch before paying` });
     }
 
+    const deductions = (Array.isArray(body.deductions) ? body.deductions : [])
+      .map((d) => ({ type: ['tds', 'discount', 'other'].includes(d.type) ? d.type : 'tds', amount: r2(num(d.amount)), note: String(d.note || '').trim() }))
+      .filter((d) => d.amount > 0);
+    const deductionAmount = r2(deductions.reduce((t, d) => t + d.amount, 0));
+    if (deductionAmount > 0 && !chosenIds.length) return res.status(400).json({ success: false, message: 'Select the bills a TDS / deduction applies to' });
+
     const pay = new VendorPayment({
       ...ownerScope(ctx),
       paymentCode: await nextCode(ctx, 'payment', 'VP'),
@@ -446,17 +455,20 @@ exports.createPayment = async (req, res) => {
       amount,
       mode,
       reference: String(body.reference || '').trim(),
+      channel,
+      deductions,
+      deductionAmount,
       bankAccount: bank?._id || null,
       bankAccountName: bank?.name || '',
       notes: String(body.notes || ''),
       allocations: [],
-      unallocatedAmount: amount,
+      unallocatedAmount: r2(amount + deductionAmount),
       createdBy: actor(req),
     });
     await pay.save();
 
-    // Specific bills chosen, else oldest due first
-    let left = amount;
+    // Specific bills chosen, else oldest due first (bills are settled by cash paid + deductions)
+    let left = r2(amount + deductionAmount);
     const chosen = (Array.isArray(body.allocations) ? body.allocations : []).filter((a) => isId(a.grn) && num(a.amount) > 0);
     const targets = chosen.length
       ? chosen
@@ -481,7 +493,7 @@ exports.createPayment = async (req, res) => {
     await pay.save();
     return res.status(201).json({
       success: true,
-      message: `${pay.paymentCode}: ₹${amount} paid to ${vendor.name}${left > 0.009 ? ` (₹${left} kept as advance)` : ''}`,
+      message: `${pay.paymentCode}: ₹${amount} paid to ${vendor.name}${deductionAmount > 0 ? ` (+ ₹${deductionAmount} deducted)` : ''}${left > 0.009 ? ` (₹${left} kept as advance)` : ''}`,
       payment: pay,
     });
   } catch (err) {
@@ -496,6 +508,7 @@ exports.listPayments = async (req, res) => {
     const filter = { ...ownerScope(ctx), ...dateRange(req.query, 'date') };
     if (req.query.vendor && isId(req.query.vendor)) filter.vendor = req.query.vendor;
     if (req.query.mode) filter.mode = req.query.mode;
+    if (req.query.channel) filter.channel = req.query.channel === 'cash' ? 'cash' : { $ne: 'cash' };
     if (req.query.status) filter.status = req.query.status;
     if (req.query.advance === '1') filter.unallocatedAmount = { $gt: 0.009 };
     if (req.query.search) {

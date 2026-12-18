@@ -11,6 +11,16 @@ const vendorPaymentSchema = new mongoose.Schema(
     amount: { type: Number, required: true, min: 0.01 },
     mode: { type: String, enum: ['bank_transfer', 'upi', 'cheque', 'cash', 'card', 'other'], default: 'bank_transfer' },
     reference: { type: String, default: '' }, // UTR / cheque no.
+    channel: { type: String, enum: ['bank', 'cash'], default: 'bank', index: true },
+    deductions: [
+      {
+        _id: false,
+        type: { type: String, enum: ['tds', 'discount', 'other'], default: 'tds' },
+        amount: { type: Number, min: 0 },
+        note: { type: String, default: '' },
+      },
+    ],
+    deductionAmount: { type: Number, default: 0 }, // settles bills but is not paid out (e.g. TDS)
     bankAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'BankAccount', default: null, index: true },
     bankAccountName: { type: String, default: '' },
     // How the amount was settled against GRN bills; any remainder is an advance
