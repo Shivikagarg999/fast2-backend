@@ -869,6 +869,14 @@ const getProductsAdmin = async (req, res) => {
   try {
     const {
       category,
+      subcategory,
+      seller,
+      stockStatus,
+      isActive,
+      brand,
+      warehouse,
+      startDate,
+      endDate,
       search,
       minPrice,
       maxPrice,
@@ -883,6 +891,58 @@ const getProductsAdmin = async (req, res) => {
 
     if (category) {
       filter.category = category;
+    }
+
+    if (subcategory) {
+      filter.subcategory = subcategory;
+    }
+
+    if (seller === 'unassigned') {
+      filter.seller = null;
+    } else if (seller) {
+      filter.seller = seller;
+    }
+
+    if (warehouse) {
+      filter['warehouse.id'] = warehouse;
+    }
+
+    if (brand) {
+      filter.brand = { $regex: brand, $options: 'i' };
+    }
+
+    if (isActive === 'true') {
+      filter.isActive = true;
+    } else if (isActive === 'false') {
+      filter.isActive = false;
+    }
+
+    if (stockStatus === 'in-stock') {
+      filter.stockStatus = 'in-stock';
+      filter.quantity = { $gt: 0 };
+    } else if (stockStatus === 'out-of-stock') {
+      filter.$and = [
+        ...(filter.$and || []),
+        { $or: [{ stockStatus: 'out-of-stock' }, { quantity: { $lte: 0 } }] }
+      ];
+    } else if (stockStatus === 'low-stock') {
+      filter.$and = [
+        ...(filter.$and || []),
+        {
+          quantity: { $gt: 0 },
+          $expr: { $lte: ['$quantity', { $ifNull: ['$lowStockThreshold', 10] }] }
+        }
+      ];
+    }
+
+    if (startDate || endDate) {
+      filter.createdAt = {};
+      if (startDate) filter.createdAt.$gte = new Date(startDate);
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        filter.createdAt.$lte = end;
+      }
     }
 
     if (search) {
