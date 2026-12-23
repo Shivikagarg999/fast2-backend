@@ -112,15 +112,8 @@ const createProduct = async (req, res) => {
     }
 
     const weightUnit = productData.weightUnit || 'g';
-    let weightInGrams = parsedWeight;
-
-    if (weightUnit === 'kg') {
-      weightInGrams = parsedWeight * 1000;
-    } else if (weightUnit === 'l') {
-      weightInGrams = parsedWeight * 1000;
-    } else if (weightUnit === 'ml') {
-      weightInGrams = parsedWeight;
-    }
+    // Store weight literally in the unit specified by weightUnit
+    const weightInGrams = parsedWeight;
 
     let categoryId = productData.category;
     if (productData.category && typeof productData.category === 'string') {
@@ -533,18 +526,11 @@ const updateProduct = async (req, res) => {
 
     let weightInGrams = existingProduct.weight;
     if (req.body.weight !== undefined || req.body.weightUnit !== undefined) {
-      const weight = parseFloat(req.body.weight) || existingProduct.weight || 0;
-      const weightUnit = req.body.weightUnit || existingProduct.weightUnit || 'g';
-
-      if (weightUnit === 'kg') {
-        weightInGrams = weight * 1000;
-      } else if (weightUnit === 'l') {
-        weightInGrams = weight * 1000;
-      } else if (weightUnit === 'ml') {
-        weightInGrams = weight;
-      } else {
-        weightInGrams = weight;
-      }
+      const parsedReqWeight =
+        req.body.weight !== undefined && req.body.weight !== ''
+          ? parseFloat(req.body.weight)
+          : existingProduct.weight;
+      weightInGrams = Number.isFinite(parsedReqWeight) ? parsedReqWeight : 0;
     }
 
     let images = existingProduct.images || [];
@@ -2368,12 +2354,8 @@ const uploadProductsCSV = async (req, res) => {
           } : undefined
         };
 
-        // Handle Weight Conversion to Grams
-        let weightInGrams = productData.weight;
-        if (productData.weightUnit === 'kg' || productData.weightUnit === 'l') {
-          weightInGrams = productData.weight * 1000;
-        }
-        productData.weight = weightInGrams;
+        // Store weight literally in the unit specified by weightUnit
+        productData.weight = Number.isFinite(Number(productData.weight)) ? Number(productData.weight) : 0;
 
         // Calculate discount percentage if missing
         if (!productData.discountPercentage && productData.oldPrice > 0) {
