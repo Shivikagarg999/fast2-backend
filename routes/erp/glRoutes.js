@@ -1,0 +1,20 @@
+const express = require('express');
+const router = express.Router();
+const { erpAuth } = require('../../middlewares/erpAuth');
+const gl = require('../../controllers/erp/glController');
+
+router.use(erpAuth);
+
+router.get('/accounts', gl.listAccounts);
+router.post('/accounts', gl.saveAccount);
+router.put('/accounts/:id', gl.saveAccount);
+router.delete('/accounts/:id', gl.deleteAccount);
+
+router.get('/ledger', gl.getAccountLedger);
+router.get('/trial-balance', gl.trialBalance);
+
+router.get('/journals', gl.listJournals);
+router.post('/journals', gl.createJournal);
+router.post('/journals/:id/cancel', gl.cancelJournal);
+
+module.exports = router;
