@@ -60,6 +60,8 @@ router.post('/vendors/:id/apply-advance', grns.applyAdvance);
 
 // Item master (GMKart products)
 router.get('/items', items.listItems);
+router.get('/items/catalog', items.listCatalog);
+router.post('/items/sync-catalog', items.syncFromCatalog);
 router.get('/items/export', items.exportItems);
 router.get('/items/template', items.itemTemplate);
 router.post('/items/import', upload.single('file'), items.importItems);

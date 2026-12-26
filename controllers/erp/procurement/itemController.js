@@ -416,5 +416,128 @@ exports.itemTemplate = (req, res) => {
   res.send('﻿' + CSV_COLUMNS.join(',') + '\r\n');
 };
 
+exports.listCatalog = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const { search, category, page = 1, limit = 30 } = req.query;
+    const filter = { isActive: { $ne: false } };
+    if (category && isId(category)) filter.category = category;
+    if (search && String(search).trim()) {
+      const rx = new RegExp(escapeRegex(String(search).trim()), 'i');
+      filter.$or = [{ name: rx }, { brand: rx }, { hsnCode: rx }, { itemCode: rx }];
+    }
+
+    const ownProducts = Object.keys(ctx.productScope).length
+      ? await Product.find(ctx.productScope).select('name').lean()
+      : [];
+    const ownNames = new Set(ownProducts.map((p) => String(p.name || '').trim().toLowerCase()));
+
+    const all = await Product.find(filter)
+      .populate('category', 'name')
+      .populate('subcategory', 'name')
+      .sort({ name: 1 })
+      .lean();
+
+    // Deduplicate GMKart catalog by normalized name so user sees 1 canonical entry per product
+    const seen = new Set();
+    const unique = [];
+    for (const p of all) {
+      const key = String(p.name || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      unique.push({
+        ...toRow(p),
+        alreadySynced: ownNames.has(key),
+      });
+    }
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 30));
+    const total = unique.length;
+    const items = unique.slice((pageNum - 1) * limitNum, pageNum * limitNum);
+
+    return res.json({
+      success: true,
+      items,
+      pagination: paging(pageNum, limitNum, total),
+    });
+  } catch (err) {
+    return sendError(res, err, 'load GMKart catalog');
+  }
+};
+
+exports.syncFromCatalog = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    if (ctx.ownerType !== 'seller') {
+      return res.json({ success: true, synced: 0, skipped: 0, message: 'Admin already has access to all GMKart products' });
+    }
+
+    const { productIds = [], syncAll = false } = req.body || {};
+    const query = syncAll
+      ? { isActive: { $ne: false } }
+      : { _id: { $in: Array.isArray(productIds) ? productIds.filter(isId) : [] } };
+
+    const sourceProducts = await Product.find(query).lean();
+    if (!sourceProducts.length) {
+      return res.status(400).json({ success: false, message: 'No GMKart catalog products selected' });
+    }
+
+    const ownProducts = await Product.find(ctx.productScope).select('name').lean();
+    const ownNames = new Set(ownProducts.map((p) => String(p.name || '').trim().toLowerCase()));
+
+    let synced = 0;
+    let skipped = 0;
+
+    for (const src of sourceProducts) {
+      const key = String(src.name || '').trim().toLowerCase();
+      if (!key || ownNames.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      ownNames.add(key);
+
+      await Product.create({
+        name: src.name,
+        description: src.description || '',
+        brand: src.brand || '',
+        category: src.category,
+        subcategory: src.subcategory || undefined,
+        tags: Array.isArray(src.tags) ? src.tags : [],
+        price: src.price || 0,
+        oldPrice: src.oldPrice || 0,
+        discountPercentage: src.discountPercentage || 0,
+        purchasePrice: src.purchasePrice || 0,
+        avgCost: src.avgCost || 0,
+        hsnCode: src.hsnCode || '',
+        sacCode: src.sacCode || '',
+        gstPercent: src.gstPercent || 0,
+        taxType: src.taxType || 'inclusive',
+        unit: src.unit || 'piece',
+        unitValue: src.unitValue ?? undefined,
+        seller: ctx.seller,
+        shop: ctx.shopId || undefined,
+        quantity: 0,
+        stockStatus: 'out-of-stock',
+        lowStockThreshold: src.lowStockThreshold ?? 10,
+        weight: src.weight ?? undefined,
+        weightUnit: src.weightUnit || 'g',
+        images: Array.isArray(src.images) ? src.images : [],
+        isActive: true,
+      });
+      synced += 1;
+    }
+
+    return res.json({
+      success: true,
+      synced,
+      skipped,
+      message: `Synced ${synced} product(s) from GMKart catalog (${skipped} already in your Item Master)`,
+    });
+  } catch (err) {
+    return sendError(res, err, 'sync GMKart catalog');
+  }
+};
+
 exports.CSV_COLUMNS = CSV_COLUMNS;
 exports.toRow = toRow;
