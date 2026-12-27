@@ -3,6 +3,7 @@ const GoodsReceipt = require('../../../models/procurement/goodsReceipt');
 const VendorPayment = require('../../../models/procurement/vendorPayment');
 const Product = require('../../../models/product');
 const { adjustStockWithLog } = require('../../../utils/erpHooks');
+const { logErpAudit } = require('../../../utils/erpAudit');
 const {
   ownerCtx, ownerScope, actor, isId, escapeRegex, parsePaging, paging, parseDay, dateRange, nextCode, sendError, httpError,
 } = require('./context');
@@ -376,6 +377,7 @@ exports.cancelGrn = async (req, res) => {
     grn.cancelReason = String(req.body?.reason || '').trim();
     grn.balance = 0;
     await grn.save();
+    await logErpAudit({ ctx, req, module: 'procurement', entity: 'grn', entityId: grn._id, entryNo: grn.grnCode, action: 'cancel', label: `${grn.grnCode} · ₹${grn.grandTotal}` });
     return res.json({ success: true, message: `${grn.grnCode} cancelled — stock taken back out`, grn });
   } catch (err) {
     return sendError(res, err, 'cancel goods receipt');
@@ -548,6 +550,7 @@ exports.cancelPayment = async (req, res) => {
     pay.status = 'cancelled';
     pay.notes = [pay.notes, `Cancelled: ${String(req.body?.reason || '').trim() || 'no reason given'}`].filter(Boolean).join(' · ');
     await pay.save();
+    await logErpAudit({ ctx, req, module: 'procurement', entity: 'vendor_payment', entityId: pay._id, entryNo: pay.paymentCode, action: 'cancel', label: `${pay.paymentCode} · ₹${pay.amount}` });
     return res.json({ success: true, message: `${pay.paymentCode} cancelled — bills marked unpaid again`, payment: pay });
   } catch (err) {
     return sendError(res, err, 'cancel vendor payment');

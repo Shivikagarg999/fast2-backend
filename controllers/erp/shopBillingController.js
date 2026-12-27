@@ -10,6 +10,8 @@ const ShopCounter = require('../../models/shopCounter');
 const { SHOP_EXPENSE_CATEGORIES } = require('../../models/shopExpense');
 const { computeBillTotals, paymentStatusFor, round2 } = require('../../utils/shopBillingCalc');
 const { adjustStockWithLog } = require('../../utils/erpHooks');
+const { logErpAudit } = require('../../utils/erpAudit');
+const { ownerCtx } = require('./procurement/context');
 
 const PAYMENT_MODES = ['cash', 'upi', 'card', 'bank_transfer', 'other'];
 const IST_OFFSET = '+05:30';
@@ -258,6 +260,7 @@ exports.createBill = async (req, res) => {
       }
     }
 
+    await logErpAudit({ ctx: ownerCtx(req), req, module: 'billing', entity: 'shop_bill', entityId: bill._id, entryNo: billNumber, action: 'create', label: `${billNumber} · ₹${bill.grandTotal}` });
     return res.status(201).json({ success: true, message: `Bill ${billNumber} created`, bill });
   } catch (err) {
     console.error('ERP shopBilling createBill error:', err);
@@ -353,6 +356,7 @@ exports.cancelBill = async (req, res) => {
       }
     }
 
+    await logErpAudit({ ctx: ownerCtx(req), req, module: 'billing', entity: 'shop_bill', entityId: bill._id, entryNo: bill.billNumber, action: 'cancel', label: `${bill.billNumber} · ₹${bill.grandTotal}` });
     return res.json({ success: true, message: `Bill ${bill.billNumber} cancelled and stock restored`, bill });
   } catch (err) {
     console.error('ERP shopBilling cancelBill error:', err);
@@ -467,6 +471,7 @@ exports.createPurchase = async (req, res) => {
       }
     }
 
+    await logErpAudit({ ctx: ownerCtx(req), req, module: 'billing', entity: 'shop_purchase', entityId: purchase._id, entryNo: purchaseNumber, action: 'create', label: `${purchaseNumber} · ₹${purchase.grandTotal}` });
     return res.status(201).json({ success: true, message: `Purchase ${purchaseNumber} recorded`, purchase });
   } catch (err) {
     console.error('ERP shopBilling createPurchase error:', err);
@@ -524,6 +529,7 @@ exports.deletePurchase = async (req, res) => {
       }
     }
 
+    await logErpAudit({ ctx: ownerCtx(req), req, module: 'billing', entity: 'shop_purchase', entityId: purchase._id, entryNo: purchase.purchaseNumber, action: 'delete', label: `${purchase.purchaseNumber} · ₹${purchase.grandTotal}` });
     return res.json({ success: true, message: `Purchase ${purchase.purchaseNumber} deleted` });
   } catch (err) {
     console.error('ERP shopBilling deletePurchase error:', err);

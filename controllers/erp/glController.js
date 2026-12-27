@@ -7,8 +7,10 @@ const { BankAccount, BankEntry } = require('../../models/procurement/bank');
 const Order = require('../../models/order');
 const ShopBill = require('../../models/shopBill');
 const ShopExpense = require('../../models/shopExpense');
-const { ownerCtx, ownerScope, actor, isId, parseDay, nextCode, sendError } = require('./procurement/context');
+const { ownerCtx, ownerScope, actor, isId, parseDay, parsePaging, paging, nextCode, sendError } = require('./procurement/context');
 const { r2, num } = require('../../utils/procurementCalc');
+const ErpAuditLog = require('../../models/erpAuditLog');
+const { logErpAudit } = require('../../utils/erpAudit');
 
 const s = (v) => (v === undefined || v === null ? '' : String(v).trim());
 
@@ -346,8 +348,10 @@ exports.saveAccount = async (req, res) => {
       if (!isId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid account ID' });
       doc = await GlAccount.findOneAndUpdate({ _id: req.params.id, ...ownerScope(ctx) }, { $set: data }, { new: true });
       if (!doc) return res.status(404).json({ success: false, message: 'Account not found' });
+      await logErpAudit({ ctx, req, module: 'gl', entity: 'gl_account', entityId: doc._id, entryNo: doc.code, action: 'update', label: `${doc.code} · ${doc.name}` });
     } else {
       doc = await GlAccount.create({ ...ownerScope(ctx), ...data, createdBy: actor(req) });
+      await logErpAudit({ ctx, req, module: 'gl', entity: 'gl_account', entityId: doc._id, entryNo: doc.code, action: 'create', label: `${doc.code} · ${doc.name}` });
     }
     return res.json({ success: true, message: 'G/L account saved', account: doc });
   } catch (err) {
@@ -369,9 +373,11 @@ exports.deleteAccount = async (req, res) => {
     if (used) {
       acc.isActive = false;
       await acc.save();
+      await logErpAudit({ ctx, req, module: 'gl', entity: 'gl_account', entityId: acc._id, entryNo: acc.code, action: 'delete', label: `${acc.code} · ${acc.name} (marked inactive)` });
       return res.json({ success: true, message: `${acc.name} has journal entries — marked inactive instead` });
     }
     await acc.deleteOne();
+    await logErpAudit({ ctx, req, module: 'gl', entity: 'gl_account', entityId: acc._id, entryNo: acc.code, action: 'delete', label: `${acc.code} · ${acc.name}` });
     return res.json({ success: true, message: 'G/L account deleted' });
   } catch (err) {
     return sendError(res, err, 'delete G/L account');
@@ -539,6 +545,18 @@ exports.createJournal = async (req, res) => {
       createdBy: actor(req),
     });
 
+    await logErpAudit({
+      ctx,
+      req,
+      module: 'gl',
+      entity: 'journal_voucher',
+      entityId: doc._id,
+      entryNo: doc.voucherNo,
+      action: 'create',
+      label: `${doc.voucherNo} · ₹${doc.totalDebit}`,
+      details: { voucherType: doc.voucherType, totalDebit: doc.totalDebit, narration: doc.narration },
+    });
+
     return res.status(201).json({ success: true, message: `Voucher ${voucherNo} posted`, journal: doc });
   } catch (err) {
     return sendError(res, err, 'create journal voucher');
@@ -555,6 +573,16 @@ exports.cancelJournal = async (req, res) => {
       { new: true }
     );
     if (!doc) return res.status(404).json({ success: false, message: 'Voucher not found or already cancelled' });
+    await logErpAudit({
+      ctx,
+      req,
+      module: 'gl',
+      entity: 'journal_voucher',
+      entityId: doc._id,
+      entryNo: doc.voucherNo,
+      action: 'cancel',
+      label: `${doc.voucherNo} · ₹${doc.totalDebit}`,
+    });
     return res.json({ success: true, message: `Voucher ${doc.voucherNo} cancelled`, journal: doc });
   } catch (err) {
     return sendError(res, err, 'cancel journal voucher');
@@ -607,5 +635,81 @@ exports.trialBalance = async (req, res) => {
     });
   } catch (err) {
     return sendError(res, err, 'compute trial balance');
+  }
+};
+
+exports.balanceSheet = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const toDate = parseDay(req.query.asOf, true);
+    const { accounts, postings } = await loadLedgerDataset(ctx, req);
+    const rows = summarizeAccounts(accounts, postings, { toDate });
+
+    const assets = [];
+    const liabilities = [];
+    const equity = [];
+    let incomeTotal = 0;
+    let expenseTotal = 0;
+
+    for (const r of rows) {
+      if (r.group === 'asset') {
+        assets.push({ ...r, amount: r2(r.closingSigned) });
+      } else if (r.group === 'liability') {
+        liabilities.push({ ...r, amount: r2(-r.closingSigned) });
+      } else if (r.group === 'equity') {
+        equity.push({ ...r, amount: r2(-r.closingSigned) });
+      } else if (r.group === 'income') {
+        incomeTotal = r2(incomeTotal - r.closingSigned);
+      } else if (r.group === 'expense') {
+        expenseTotal = r2(expenseTotal + r.closingSigned);
+      }
+    }
+
+    const netProfit = r2(incomeTotal - expenseTotal);
+    const totalAssets = r2(assets.reduce((t, a) => t + a.amount, 0));
+    const totalLiabilities = r2(liabilities.reduce((t, l) => t + l.amount, 0));
+    const totalEquity = r2(equity.reduce((t, e) => t + e.amount, 0) + netProfit);
+    const totalLiabilitiesAndEquity = r2(totalLiabilities + totalEquity);
+
+    return res.json({
+      success: true,
+      asOf: req.query.asOf || null,
+      assets,
+      liabilities,
+      equity,
+      netProfit,
+      totals: {
+        assets: totalAssets,
+        liabilities: totalLiabilities,
+        equity: totalEquity,
+        liabilitiesAndEquity: totalLiabilitiesAndEquity,
+        difference: r2(totalAssets - totalLiabilitiesAndEquity),
+      },
+    });
+  } catch (err) {
+    return sendError(res, err, 'compute balance sheet');
+  }
+};
+
+exports.listAuditLogs = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const { page, limit, skip } = parsePaging(req.query, 40);
+    const filter = { ...ownerScope(ctx) };
+    if (req.query.module) filter.module = req.query.module;
+    if (req.query.action) filter.action = req.query.action;
+    if (req.query.search && String(req.query.search).trim()) {
+      const rx = new RegExp(String(req.query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      filter.$or = [{ entryNo: rx }, { label: rx }, { entity: rx }, { 'actor.name': rx }];
+    }
+
+    const [rows, total] = await Promise.all([
+      ErpAuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      ErpAuditLog.countDocuments(filter),
+    ]);
+
+    return res.json({ success: true, rows, pagination: paging(page, limit, total) });
+  } catch (err) {
+    return sendError(res, err, 'load ERP audit logs');
   }
 };

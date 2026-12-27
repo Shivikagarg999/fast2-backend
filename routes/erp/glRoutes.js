@@ -12,6 +12,8 @@ router.delete('/accounts/:id', gl.deleteAccount);
 
 router.get('/ledger', gl.getAccountLedger);
 router.get('/trial-balance', gl.trialBalance);
+router.get('/balance-sheet', gl.balanceSheet);
+router.get('/audit-logs', gl.listAuditLogs);
 
 router.get('/journals', gl.listJournals);
 router.post('/journals', gl.createJournal);
