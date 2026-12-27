@@ -103,7 +103,30 @@ exports.listItems = async (req, res) => {
         .lean(),
       Product.countDocuments(filter),
     ]);
-    return res.json({ success: true, items: products.map(toRow), pagination: paging(page, limit, total) });
+    const ownRows = products.map((p) => ({ ...toRow(p), isCatalog: false }));
+    if (req.query.includeCatalog === '1' && ctx.ownerType === 'seller' && ownRows.length < limit) {
+      const catFilter = { isActive: { $ne: false } };
+      if (req.query.search && String(req.query.search).trim()) {
+        const rx = new RegExp(escapeRegex(String(req.query.search).trim()), 'i');
+        catFilter.$or = [{ name: rx }, { itemCode: rx }, { barcode: rx }, { brand: rx }, { hsnCode: rx }];
+      }
+      const ownAll = await Product.find(ctx.productScope).select('name').lean();
+      const seen = new Set(ownAll.map((p) => String(p.name || '').trim().toLowerCase()));
+      const catCandidates = await Product.find(catFilter)
+        .populate('category', 'name')
+        .populate('subcategory', 'name')
+        .sort({ name: 1 })
+        .limit(50)
+        .lean();
+      for (const c of catCandidates) {
+        if (ownRows.length >= limit) break;
+        const key = String(c.name || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        ownRows.push({ ...toRow(c), isCatalog: true });
+      }
+    }
+    return res.json({ success: true, items: ownRows, pagination: paging(page, limit, total) });
   } catch (err) {
     return sendError(res, err, 'load item master');
   }
@@ -483,21 +506,26 @@ exports.syncFromCatalog = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No GMKart catalog products selected' });
     }
 
-    const ownProducts = await Product.find(ctx.productScope).select('name').lean();
-    const ownNames = new Set(ownProducts.map((p) => String(p.name || '').trim().toLowerCase()));
+    const ownProducts = await Product.find(ctx.productScope).lean();
+    const ownByName = new Map(ownProducts.map((p) => [String(p.name || '').trim().toLowerCase(), p]));
 
     let synced = 0;
     let skipped = 0;
+    const resultItems = [];
 
     for (const src of sourceProducts) {
       const key = String(src.name || '').trim().toLowerCase();
-      if (!key || ownNames.has(key)) {
+      if (!key) {
         skipped += 1;
         continue;
       }
-      ownNames.add(key);
+      if (ownByName.has(key)) {
+        skipped += 1;
+        resultItems.push(ownByName.get(key));
+        continue;
+      }
 
-      await Product.create({
+      const created = await Product.create({
         name: src.name,
         description: src.description || '',
         brand: src.brand || '',
@@ -525,6 +553,8 @@ exports.syncFromCatalog = async (req, res) => {
         images: Array.isArray(src.images) ? src.images : [],
         isActive: true,
       });
+      ownByName.set(key, created);
+      resultItems.push(created);
       synced += 1;
     }
 
@@ -532,6 +562,7 @@ exports.syncFromCatalog = async (req, res) => {
       success: true,
       synced,
       skipped,
+      items: resultItems.map(toRow),
       message: `Synced ${synced} product(s) from GMKart catalog (${skipped} already in your Item Master)`,
     });
   } catch (err) {
