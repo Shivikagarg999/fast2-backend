@@ -50,6 +50,15 @@ function toRow(p) {
     quantity: p.quantity || 0,
     lowStockThreshold: p.lowStockThreshold ?? 10,
     isActive: p.isActive !== false,
+    glAccount: p.glAccount ? String(p.glAccount) : '',
+    glAccountName: p.glAccountName || '',
+    leadTimeDays: p.leadTimeDays || 0,
+    allowableExcessPct: p.allowableExcessPct || 0,
+    suom: p.suom || '',
+    tuom: p.tuom || '',
+    uomConversionFactor: p.uomConversionFactor ?? 1,
+    isShelfLifeApplied: !!p.isShelfLifeApplied,
+    isLotBatchApplied: !!p.isLotBatchApplied,
     shop: p.shop ? { _id: p.shop._id, shopName: p.shop.shopName } : null,
     // Margin on selling price, ex-GST cost vs GST-inclusive/exclusive price kept simple: price - cost
     margin: cost > 0 ? r2((p.price || 0) - cost) : null,
@@ -185,6 +194,25 @@ exports.updateItem = async (req, res) => {
     if (b.preferredVendor !== undefined) set.preferredVendor = await ensureVendorId(ctx, b.preferredVendor);
     if (b.category !== undefined && isId(b.category)) set.category = b.category;
     if (b.subcategory !== undefined) set.subcategory = isId(b.subcategory) ? b.subcategory : null;
+    if (b.glAccount !== undefined) {
+      if (isId(b.glAccount)) {
+        const GlAccount = require('../../../models/gl/account');
+        const ga = await GlAccount.findById(b.glAccount).select('code name').lean();
+        set.glAccount = ga ? ga._id : null;
+        set.glAccountName = ga ? `${ga.code} · ${ga.name}` : '';
+      } else {
+        set.glAccount = null;
+        set.glAccountName = '';
+      }
+    }
+    if (b.leadTimeDays !== undefined) set.leadTimeDays = Math.max(0, parseInt(b.leadTimeDays, 10) || 0);
+    if (b.allowableExcessPct !== undefined) set.allowableExcessPct = Math.max(0, Number(b.allowableExcessPct) || 0);
+    if (b.suom !== undefined) set.suom = String(b.suom || '').trim();
+    if (b.tuom !== undefined) set.tuom = String(b.tuom || '').trim();
+    if (b.uomConversionFactor !== undefined) set.uomConversionFactor = Math.max(0.0001, Number(b.uomConversionFactor) || 1);
+    if (b.isShelfLifeApplied !== undefined) set.isShelfLifeApplied = !!b.isShelfLifeApplied;
+    if (b.isLotBatchApplied !== undefined) set.isLotBatchApplied = !!b.isLotBatchApplied;
+    if (b.isActive !== undefined) set.isActive = !!b.isActive;
 
     const finalPrice = set.price ?? product.price;
     const finalMrp = set.oldPrice ?? product.oldPrice;

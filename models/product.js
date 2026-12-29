@@ -127,6 +127,15 @@ const productSchema = new mongoose.Schema({
   serviceablePincodes: [{ type: String }],
 
   isActive: { type: Boolean, default: true },
+  glAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'GlAccount', default: null },
+  glAccountName: { type: String, default: '' },
+  leadTimeDays: { type: Number, default: 0 },
+  allowableExcessPct: { type: Number, default: 0 },
+  suom: { type: String, default: '' },
+  tuom: { type: String, default: '' },
+  uomConversionFactor: { type: Number, default: 1 },
+  isShelfLifeApplied: { type: Boolean, default: false },
+  isLotBatchApplied: { type: Boolean, default: false },
   scratchGift: {
     isEnabled: { type: Boolean, default: false },
     coinsAmount: { type: Number, default: 0 }
