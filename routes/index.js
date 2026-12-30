@@ -51,6 +51,7 @@ const whatsappRoutes = require('./whatsapp/whatsappRoutes');
 const taskmareRoutes = require('./taskmare/enquiryRoutes');
 const erpRoutes = require('./erp/erpRoutes');
 const glRoutes = require('./erp/glRoutes');
+const storeRoutes = require('./erp/storeRoutes');
 
 const analyticsRoutes = require('./analytics/analyticsRoutes');
 
@@ -110,6 +111,7 @@ router.use('/api/app-config', appConfigRoutes);
 router.use('/api/whatsapp', whatsappRoutes);
 router.use('/api/taskmare', taskmareRoutes);
 router.use('/api/erp/gl', glRoutes);
+router.use('/api/erp/store', storeRoutes);
 router.use('/api/erp', erpRoutes);
 
 module.exports = router;

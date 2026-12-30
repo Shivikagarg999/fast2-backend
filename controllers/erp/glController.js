@@ -10,6 +10,7 @@ const ShopExpense = require('../../models/shopExpense');
 const { ownerCtx, ownerScope, actor, isId, parseDay, parsePaging, paging, nextCode, sendError } = require('./procurement/context');
 const { r2, num } = require('../../utils/procurementCalc');
 const ErpAuditLog = require('../../models/erpAuditLog');
+const TaxMaster = require('../../models/gl/taxMaster');
 const { logErpAudit } = require('../../utils/erpAudit');
 
 const s = (v) => (v === undefined || v === null ? '' : String(v).trim());
@@ -711,5 +712,156 @@ exports.listAuditLogs = async (req, res) => {
     return res.json({ success: true, rows, pagination: paging(page, limit, total) });
   } catch (err) {
     return sendError(res, err, 'load ERP audit logs');
+  }
+};
+
+// ── Tax Master (linked to G/L) ────────────────────────────────────────────────
+exports.listTaxes = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const taxes = await TaxMaster.find(ownerScope(ctx)).sort({ name: 1 }).lean();
+    return res.json({ success: true, taxes });
+  } catch (err) {
+    return sendError(res, err, 'load tax master');
+  }
+};
+
+exports.saveTax = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const b = req.body || {};
+    const name = s(b.name);
+    if (!name) return res.status(400).json({ success: false, message: 'Tax name is required' });
+
+    let glAccount = null;
+    let glName = s(b.glName);
+    if (isId(b.glAccount)) {
+      const ga = await GlAccount.findById(b.glAccount).select('code name').lean();
+      if (ga) {
+        glAccount = ga._id;
+        glName = `${ga.code} · ${ga.name}`;
+      }
+    }
+
+    const data = {
+      name,
+      taxType: ['gst', 'tds', 'tcs', 'cess', 'other'].includes(b.taxType) ? b.taxType : 'gst',
+      rate: r2(Math.max(0, num(b.rate))),
+      dependedOn: s(b.dependedOn),
+      glAccount,
+      glName,
+      isActive: b.isActive !== false,
+      approvedBy: s(b.approvedBy) || req.erpUser?.name || '',
+    };
+
+    let doc;
+    if (req.params.id) {
+      if (!isId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid tax ID' });
+      doc = await TaxMaster.findOneAndUpdate({ _id: req.params.id, ...ownerScope(ctx) }, { $set: data }, { new: true });
+      if (!doc) return res.status(404).json({ success: false, message: 'Tax not found' });
+      await logErpAudit({ ctx, req, module: 'gl', entity: 'tax_master', entityId: doc._id, entryNo: doc.name, action: 'update', label: `${doc.name} (${doc.rate}%)` });
+    } else {
+      doc = await TaxMaster.create({ ...ownerScope(ctx), ...data, createdBy: actor(req) });
+      await logErpAudit({ ctx, req, module: 'gl', entity: 'tax_master', entityId: doc._id, entryNo: doc.name, action: 'create', label: `${doc.name} (${doc.rate}%)` });
+    }
+    return res.json({ success: true, message: 'Tax saved', tax: doc });
+  } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ success: false, message: 'Tax name already exists' });
+    return sendError(res, err, 'save tax');
+  }
+};
+
+exports.deleteTax = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    if (!isId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid tax ID' });
+    const doc = await TaxMaster.findOneAndDelete({ _id: req.params.id, ...ownerScope(ctx) });
+    if (!doc) return res.status(404).json({ success: false, message: 'Tax not found' });
+    await logErpAudit({ ctx, req, module: 'gl', entity: 'tax_master', entityId: doc._id, entryNo: doc.name, action: 'delete', label: doc.name });
+    return res.json({ success: true, message: 'Tax deleted' });
+  } catch (err) {
+    return sendError(res, err, 'delete tax');
+  }
+};
+
+// ── Bank Reconciliation ──────────────────────────────────────────────────────
+exports.bankReconciliation = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const { accountId } = req.query;
+    const scope = ownerScope(ctx);
+    const accounts = await BankAccount.find({ ...scope, isActive: true }).sort({ name: 1 }).lean();
+    const selected = (accountId && isId(accountId)) ? accounts.find((a) => String(a._id) === String(accountId)) : accounts[0];
+    if (!selected) return res.json({ success: true, accounts: [], account: null, rows: [], summary: {} });
+
+    const [entries, payments] = await Promise.all([
+      BankEntry.find({ ...scope, account: selected._id, status: 'posted' }).sort({ date: -1 }).lean(),
+      VendorPayment.find({ ...scope, bankAccount: selected._id, status: 'posted' }).sort({ date: -1 }).lean(),
+    ]);
+
+    const rows = [
+      ...entries.map((e) => ({
+        kind: 'entry',
+        _id: e._id,
+        date: e.date || e.createdAt,
+        ref: e.reference || `BNK-${String(e._id).slice(-5).toUpperCase()}`,
+        party: e.party || e.category,
+        notes: e.notes || '',
+        debit: e.direction === 'in' ? e.amount : 0,
+        credit: e.direction === 'out' ? e.amount : 0,
+        reconciled: !!e.reconciled,
+        reconciledDate: e.reconciledDate || null,
+      })),
+      ...payments.map((p) => ({
+        kind: 'payment',
+        _id: p._id,
+        date: p.date || p.createdAt,
+        ref: p.paymentCode,
+        party: p.vendorName,
+        notes: p.reference || p.mode,
+        debit: 0,
+        credit: p.amount,
+        reconciled: !!p.reconciled,
+        reconciledDate: p.reconciledDate || null,
+      })),
+    ].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+    const opening = r2(selected.openingBalance || 0);
+    const bookBalance = r2(opening + rows.reduce((t, r) => t + r.debit - r.credit, 0));
+    const reconciledBalance = r2(opening + rows.filter((r) => r.reconciled).reduce((t, r) => t + r.debit - r.credit, 0));
+
+    return res.json({
+      success: true,
+      accounts,
+      account: selected,
+      rows,
+      summary: {
+        opening,
+        bookBalance,
+        reconciledBalance,
+        unreconciledDiff: r2(bookBalance - reconciledBalance),
+        unreconciledCount: rows.filter((r) => !r.reconciled).length,
+      },
+    });
+  } catch (err) {
+    return sendError(res, err, 'load bank reconciliation');
+  }
+};
+
+exports.toggleReconcile = async (req, res) => {
+  try {
+    const ctx = ownerCtx(req);
+    const { kind, id, reconciled, reconciledDate } = req.body || {};
+    if (!isId(id)) return res.status(400).json({ success: false, message: 'Invalid transaction ID' });
+    const Model = kind === 'payment' ? VendorPayment : BankEntry;
+    const doc = await Model.findOneAndUpdate(
+      { _id: id, ...ownerScope(ctx) },
+      { $set: { reconciled: !!reconciled, reconciledDate: reconciled ? (parseDay(reconciledDate) || new Date()) : null } },
+      { new: true }
+    );
+    if (!doc) return res.status(404).json({ success: false, message: 'Transaction not found' });
+    return res.json({ success: true, message: reconciled ? 'Marked reconciled' : 'Marked unreconciled' });
+  } catch (err) {
+    return sendError(res, err, 'update reconciliation');
   }
 };

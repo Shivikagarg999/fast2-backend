@@ -33,6 +33,8 @@ const bankEntrySchema = new mongoose.Schema(
     notes: { type: String, default: '' },
     transferId: { type: mongoose.Schema.Types.ObjectId, default: null },
     status: { type: String, enum: ['posted', 'cancelled'], default: 'posted' },
+    reconciled: { type: Boolean, default: false },
+    reconciledDate: { type: Date, default: null },
     createdBy: { type: actorSchema, default: () => ({}) },
   },
   { timestamps: true }

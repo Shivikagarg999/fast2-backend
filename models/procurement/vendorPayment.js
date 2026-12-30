@@ -34,6 +34,8 @@ const vendorPaymentSchema = new mongoose.Schema(
     ],
     unallocatedAmount: { type: Number, default: 0 },
     status: { type: String, enum: ['posted', 'cancelled'], default: 'posted', index: true },
+    reconciled: { type: Boolean, default: false },
+    reconciledDate: { type: Date, default: null },
     notes: { type: String, default: '' },
     createdBy: { type: actorSchema, default: () => ({}) },
   },
