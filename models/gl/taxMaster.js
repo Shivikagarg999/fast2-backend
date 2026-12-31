@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { ownerFields, actorSchema } = require('./procurement/common');
+const { ownerFields, actorSchema } = require('../procurement/common');
 
 const taxMasterSchema = new mongoose.Schema(
   {
